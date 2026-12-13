@@ -738,10 +738,10 @@ export function Mistakes() {
               <div className="rounded-md bg-surface-2 px-4 py-6 text-center text-sm text-text-muted">
                 {mistakes.length === 0 && (
                   <img
-                    src="./assets/empty-study.svg"
+                    src="./assets/empty-study.jpg"
                     alt=""
                     aria-hidden="true"
-                    className="mx-auto mb-2 h-24 w-auto"
+                    className="mx-auto mb-2 h-24 w-auto rounded-lg object-cover mix-blend-multiply"
                   />
                 )}
                 <p>

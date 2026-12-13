@@ -56,7 +56,7 @@ StudyFlow AI 的答案是一条闭环：**只对你学过的内容摸底，按�
 - **云端同步**：Supabase 单表 JSONB 快照 + RLS，登录拉取、1.5 秒防抖推送、时间戳双向对比，`isApplyingCloudRef` 杜绝同步死循环。
 - **脱敏双保险**：快照偏好字段白名单构造 + 递归剥离 `apiKey` / `encryptedApiKey` / 旧版图像字段；恢复时强制保留本机密文 Key。
 - **工程优化**：`manualChunks` 按依赖拆包，主包从 500 kB 以上降至约 260 kB；`oxlint` 0 error、0 warning。
-- **多端**：Electron 主进程 CommonJS + contextIsolation + sandbox；`file://` 下自动切换 HashRouter，双击打开零白屏；PWA 仅缓存应用外壳，模型接口与同步接口一律 Network-Only。
+- **多端**：Electron 主进程 CommonJS + contextIsolation + sandbox；`app://` 本地协议下自动切换 HashRouter，双击打开零白屏；PWA 仅缓存应用外壳，模型接口与同步接口一律 Network-Only。
 
 全流程（含设计、编码、调试、打包、文档）均在国区 TRAE CN 中完成，未引入任何重型外部知识库或本地大模型。
 
@@ -79,6 +79,7 @@ StudyFlow AI 的答案是一条闭环：**只对你学过的内容摸底，按�
 ## 七、体验入口
 
 - 源码仓库：本仓库 `main` 分支
-- Web 体验：`npm install && npm run dev` 后访问 `http://localhost:5173`
-- 桌面体验：`npm run electron:build:win` 生成 Windows 安装包，或直接运行 `release/win-unpacked/StudyFlow AI.exe`
+- **在线体验（推荐评委直接打开）**：<https://studyflow-ai-9k4.pages.dev>　Cloudflare Pages 自动部署，公共免费真 AI 通道已开启，路演 / 评委暗号可无限畅用
+- Web 本地体验：`npm install && npm run dev` 后访问 `http://localhost:5173`
+- 桌面体验：`npm run electron:build:win` 生成 Windows 安装包，或直接运行 `release/win-unpacked/StudyFlow AI.exe`（安装包默认接入上述公共真 AI 通道）
 - 免登录即可体验全部核心模块，无需任何 API Key 或云端账号

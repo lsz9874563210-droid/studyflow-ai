@@ -151,10 +151,10 @@ export function Overview() {
       {showGuide ? (
         <section className="card text-center">
           <img
-            src="./assets/empty-study.svg"
+            src="./assets/empty-study.jpg"
             alt=""
             aria-hidden="true"
-            className="mx-auto mb-3 h-28 w-auto"
+            className="mx-auto mb-3 h-28 w-auto rounded-lg object-cover mix-blend-multiply"
           />
           <h3 className="text-base font-semibold text-text">还没有你的掌握度画像</h3>
           <p className="mx-auto mt-1 max-w-md text-sm text-text-muted">

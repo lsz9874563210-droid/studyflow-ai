@@ -1,7 +1,7 @@
 # TRAE 阶段工作报告
 
 > 项目：StudyFlow AI（极简 AI 学习助手）· 2026 TRAE AI 全国大学生创造力大赛
-> 阶段：模块 7（收官交付：PWA 多端安装 + Electron Windows 安装包 + 拆包清警告 + 极简视觉素材 + 全套参赛合规文档）
+> 阶段：模块 7（收官交付）→ 模块 8（服务端安全代理）→ 部署迁移 Cloudflare Pages → 第 7.1 阶段（Nano Banana 视觉素材升级 + 重打安装包）
 > 日期：2026-12-13
 
 ---
@@ -227,7 +227,7 @@
 - 请求体：`{ provider: 'deepseek' | 'qwen', messages, model, temperature, max_tokens, passcode }`。
 - 转发目标：DeepSeek `https://api.deepseek.com/v1/chat/completions`、阿里云百炼 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`。
 - 白名单与上限：模型仅 `deepseek-chat` / `deepseek-reasoner` / `qwen-vl-plus` / `qwen-vl-max`；文本 `max_tokens ≤ 2048`；视觉请求体 `≤ 2MB`；消息条数 ≤ 24、单条文本 ≤ 40000 字符；图片仅接受 base64 DataURL。
-- 限流：按「IP + 北京时间当日 + provider」计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天清理过期键。
+- 限流：按“IP + 北京时间当日 + provider”计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天清理过期键。
 - 通行码：与环境变量 `DEMO_PASSCODE` 一致时放行，且不计入访客与全局额度，用于线下路演与评委复核。
 - 响应头：`X-AI-Remaining`、`X-AI-Limit`、`X-AI-Bypass`、`X-AI-Channel`（已通过 `Access-Control-Expose-Headers` 暴露给浏览器）；超限返回 HTTP 429 与中文 JSON 提示。
 - `GET /api/ai-proxy?action=status`：返回 `channels`（是否已配置）、`quota`（当前访客剩余 / 上限）、`passcodeUnlocked`，绝不返回 Key。
@@ -237,7 +237,7 @@
 
 - `resolveChannel(provider, config)` 统一判定通道；`sendTextModel` / `sendVisionModel` 按通道分发，返回 `source: 'deepseek' | 'public'`（视觉为 `'personal' | 'public'`）。
 - 公共通道请求自动附带本机通行码；响应头回传的剩余额度立即刷新顶栏徽章。
-- 无可用通道时：已开通但额度耗尽 → 中文温和提示「今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用」；服务端未配置或纯离线 → 静默使用本地演示，不打扰游客体验。
+- 无可用通道时：已开通但额度耗尽 → 中文温和提示“今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用”；服务端未配置或纯离线 → 静默使用本地演示，不打扰游客体验。
 - 图片仍统一白底合成 + 最长边 1024px 压缩后再送视觉模型，兼顾识图质量与公共额度消耗。
 
 ### 8.5 配置与安全隔离
@@ -255,13 +255,13 @@
 
 ### 8.7 评委体验验收（无需任何 Key）
 
-1. 打开线上地址 → 顶栏徽章显示「公共免费真 AI（今日余 8 次）」。
-2. 高等数学 → 勾选已学进度 → 生成摸底题，徽标显示「公共免费真 AI 实时出题」，徽章剩余次数 -1。
-3. 课表页生成课表 → 徽标显示「公共免费真 AI 定制」。
-4. 错题页上传试卷图 → 识别结果徽标显示「Qwen-VL 实时识别（公共体验）」，识图额度 -1。
-5. 出题页手写提交 → 批改徽标显示「Qwen-VL 实时批改（公共体验）」。
-6. 额度用尽后再操作 → 自动降级本地演示，并提示「今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用」。
-7. 在设置页「路演 / 评委通行码」填入与 `DEMO_PASSCODE` 一致的口令 → 徽章变为「公共免费真 AI（通行码已解锁）」，不再消耗额度。
+1. 打开线上地址 → 顶栏徽章显示“公共免费真 AI（今日余 8 次）”。
+2. 高等数学 → 勾选已学进度 → 生成摸底题，徽标显示“公共免费真 AI 实时出题”，徽章剩余次数 -1。
+3. 课表页生成课表 → 徽标显示“公共免费真 AI 定制”。
+4. 错题页上传试卷图 → 识别结果徽标显示“Qwen-VL 实时识别（公共体验）”，识图额度 -1。
+5. 出题页手写提交 → 批改徽标显示“Qwen-VL 实时批改（公共体验）”。
+6. 额度用尽后再操作 → 自动降级本地演示，并提示“今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用”。
+7. 在设置页“路演 / 评委通行码”填入与 `DEMO_PASSCODE` 一致的口令 → 徽章变为“公共免费真 AI（通行码已解锁）”，不再消耗额度。
 
 ---
 
@@ -301,8 +301,8 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 
 1. Pages 项目连接 GitHub 仓库，框架预设选 Vite，构建命令 `npm run build`，输出目录 `dist`。
 2. Settings → Environment variables 填入 `DEEPSEEK_API_KEY`、`QWEN_API_KEY`，可选 `DEMO_PASSCODE`。
-3. 重新部署后访问 `https://<项目名>.pages.dev`：顶栏应显示「公共免费真 AI（今日余 8 次）」；`GET /api/ai-proxy?action=status` 可直接验证返回 JSON。
-4. 桌面安装包若需复用公共额度，构建时设置 `VITE_PROXY_BASE_URL=https://<项目名>.pages.dev`。
+3. 重新部署后访问 `https://studyflow-ai-9k4.pages.dev`：顶栏应显示“公共免费真 AI（今日余 8 次）”；`GET /api/ai-proxy?action=status` 可直接验证返回 JSON。
+4. 桌面安装包若需复用公共额度，构建时设置 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`（第 7.1 阶段重打的安装包已内置该地址）。
 
 ### 9.5 SPA 回退与 /api 隔离
 
@@ -314,5 +314,71 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 
 - `tsc -b`：零错误；`oxlint`：0 warnings / 0 errors；`vite build`：成功无告警。
 - `functions/api/ai-proxy.ts` 单独编译 + 本地冒烟：status 200 / 400 / 204 / 503 / 401（上游错误改写中文，额度递减）均符合预期。
+
+---
+
+## 十、第 7.1 阶段：Nano Banana 视觉素材升级 + 重打 Windows 安装包（2026-12-13）
+
+### 10.1 目标与边界
+
+- 按 `docs/collab/NEXT_TASK.md` 执行方案 B：只替换 5 组静态视觉素材与 8 处引用路径，**不改动任何业务逻辑**。
+- 同步补充两项正式部署信息：安装包构建注入 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`；三份对外文档补上正式在线体验地址。
+
+### 10.2 素材落地（8 个文件）
+
+| 文件 | 规格 | 体积 |
+| --- | --- | --- |
+| `build/icon.png` | 512×512 抗锯齿圆角透明底（Windows 桌面图标） | 304.6 KB |
+| `public/logo.png` | 256×256（侧栏与顶栏品牌 Logo） | 92.7 KB |
+| `public/icon-192.png` | 192×192 满铺（PWA / Apple Touch） | 53.7 KB |
+| `public/icon-512.png` | 512×512 满铺（PWA） | 352.4 KB |
+| `public/assets/cover-finance.jpg` | 800×450 | 18.4 KB |
+| `public/assets/cover-math.jpg` | 800×450 | 22.7 KB |
+| `public/assets/cover-english.jpg` | 800×450 | 20.5 KB |
+| `public/assets/empty-study.jpg` | 640×480 | 21.4 KB |
+
+### 10.3 引用路径修改（外科式）
+
+| 位置 | 修改 |
+| --- | --- |
+| `index.html` | 标签页图标由 `favicon.svg`（`image/svg+xml`）改为 `icon-192.png`（`image/png`） |
+| `src/components/layout/Sidebar.tsx` | `./logo.svg` → `./logo.png`，保留 `rounded-lg object-cover` |
+| `src/components/layout/TopBar.tsx` | `./logo.svg` → `./logo.png`，保留 `rounded-lg object-cover` |
+| `src/pages/SubjectDiagnostic.tsx` | 三张封面改 `.jpg`；封面容器改为 `aspect-video` + `overflow-hidden` + `object-cover`，避免 16:9 原图被裁切或拉伸 |
+| `src/pages/Overview.tsx` | 空状态图改 `.jpg`，加 `rounded-lg object-cover mix-blend-multiply` |
+| `src/pages/DailyPlan.tsx` | 同上（保持 `h-20` 克制尺寸，不挤压正文） |
+| `src/pages/Mistakes.tsx` | 同上（`h-24`，居中） |
+| `public/sw.js` | `SHELL_CACHE` → `studyflow-shell-v2`；预缓存清单去掉 `favicon.svg` / `logo.svg`，改为 `logo.png` |
+
+- 早期手写 SVG（`logo.svg`、`favicon.svg`、`assets/*.svg`）按任务单允许的方式作为降级备份保留，页面已不再引用；`scripts/generate-icons.mjs` 保留但不再是新品牌图标的来源（如误执行会覆盖 `icon-*.png`，属已知注意事项）。
+
+### 10.4 安装包重打与公共通道注入
+
+- 构建前设置 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`，该变量被 Vite 内联进前端产物，桌面端因此默认走 Cloudflare Pages 的公共免费真 AI 通道（`functions/api/ai-proxy.ts` 自带 CORS，未改动代理代码）。
+- `electron-builder.yml`：`signAndEditExecutable: false` → `signExecutable: false`。原配置会连图标与文件元数据一起跳过，导致安装包主程序仍显示 Electron 默认图标；改为只跳过签名后，图标与元数据写入正常执行，仍未引入任何证书。
+- 产物：`release/StudyFlow-AI-Setup-1.0.0.exe` 约 122.2 MB（128,094,134 字节）+ `release/win-unpacked/`。已解包核对 `resources/app.asar` 内确实包含 `studyflow-ai-9k4.pages.dev` 与新的 `logo.png`、`cover-*.jpg`。
+
+### 10.5 文档同步
+
+- `README.md`：体验路线顶部加入正式线上地址；第七条素材表格改为“Nano Banana 定制生成 + 仅作静态视觉装饰”。
+- `PROJECT_NOTES.md`：新增本阶段开发记录；第三条素材授权如实披露 AI 生图来源与“未用于拼装任何可交互 UI”；5.2 打包产物体积更新；第五节顶部加入正式在线体验地址。
+- `docs/COMPETITION_POST.md`：第 59 行 `file://` 修正为 `app://`；第七节体验入口补上线上地址与“安装包默认接入公共真 AI 通道”。
+
+### 10.6 自检
+
+| 项目 | 结果 |
+| --- | --- |
+| `tsc -b` | 零错误 |
+| `oxlint` | 0 warning / 0 error（48 个文件） |
+| `vite build` | 成功；最大 chunk 为 `index` 282 kB、`vendor-katex` 259 kB，无 >500 kB 告警 |
+| 产物核对 | `dist/index.html` 指向 `./icon-192.png`；`dist/sw.js` 为 `studyflow-shell-v2`；打包 JS 含 4 个新图片路径、`./logo.png` 与 `aspect-video` |
+| 生产预览 HTTP | `/`、`/logo.png`、`/icon-192.png`、`/assets/cover-{finance,math,english}.jpg`、`/assets/empty-study.jpg` 全部 200，无 404 |
+| 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` 生成成功，图标与元数据已写入（仅跳过签名） |
+
+### 10.7 环境说明与已知限制
+
+- 本次执行环境中 `node` / `npm` 不在 PATH（`~/.trae-cn/sdks` 下无 Node SDK），因此全部命令改用仓库内 Electron 自带的 Node 运行时（`ELECTRON_RUN_AS_NODE=1`）执行等价命令：`node tsc.js -b`、`node oxlint`、`node vite.js build`、通过 `electron-builder` 的 Node API 构建安装包，参数与 `npm run build` / `npm run lint` / `npm run electron:build:win` 完全一致。
+- 该环境无法启动带界面的浏览器做截图核对，视觉部分改用“生产预览 HTTP 200 + 构建产物内容核对”验证；如需人工确认视觉观感，可打开线上地址或安装包查看。
+- 代理代码、三层调用逻辑、数据结构与业务组件均未改动；`release/`、`.env.local` 与任何密钥均未提交。
 
 

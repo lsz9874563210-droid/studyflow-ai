@@ -41,6 +41,8 @@ Supabase 跨端同步 / 离线 .studyflow.json 备份迁移 → 电脑排课、�
 
 ## 二、评委 3 分钟免登录体验路线（零门槛）
 
+**直接打开线上体验地址**：<https://studyflow-ai-9k4.pages.dev> （Cloudflare Pages，公共免费真 AI 通道已开启，路演 / 评委暗号可无限畅用；也可本地 `npm run dev` 运行）。
+
 无需配置任何 API Key，也无需注册 Supabase，打开即进入游客体验模式：
 
 1. **学习概览**（默认首页）：直接看到内置示例掌握度画像、薄弱知识点与今日课表，公式均以 KaTeX 真实渲染。
@@ -137,7 +139,7 @@ docs/                  Supabase SQL、协作任务单与阶段报告、关键截
 | Vite、Tailwind CSS、KaTeX、Supabase JS、Electron、electron-builder | MIT |
 | lucide-react 图标 | ISC |
 | idb | ISC |
-| 品牌 Logo、学科封面与空状态插画 | 本项目原创 SVG（`public/` 内） |
+| 品牌 Logo、学科封面与空状态插画 | 由 Nano Banana（Google AI 生图模型）定制生成，经本机轻量压缩后接入（`public/` 内 PNG / JPG）；**仅用作视觉装饰，未用于拼装任何可交互 UI** |
 | DeepSeek / 阿里云百炼 Qwen-VL / Supabase | 用户自带账号与 API Key，遵循各自服务条款 |
 
 完整依赖清单、素材授权与逐阶段开发记录见 `PROJECT_NOTES.md`。

@@ -301,10 +301,10 @@ export function DailyPlan() {
             </div>
             {!plan && (
               <img
-                src="./assets/empty-study.svg"
+                src="./assets/empty-study.jpg"
                 alt=""
                 aria-hidden="true"
-                className="hidden h-20 w-auto shrink-0 sm:block"
+                className="hidden h-20 w-auto shrink-0 rounded-lg object-cover mix-blend-multiply sm:block"
               />
             )}
           </div>

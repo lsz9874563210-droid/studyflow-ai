@@ -350,13 +350,13 @@
   - 仅在服务端读取 `process.env.DEEPSEEK_API_KEY` / `QWEN_API_KEY` / 可选 `DEMO_PASSCODE`，任何响应都不回传密钥内容或片段；
   - 统一接收 `{ provider, messages, model, temperature, max_tokens, passcode }`，按 provider 转发到 DeepSeek / 阿里云百炼的 `/chat/completions`；
   - 模型白名单（`deepseek-chat` / `deepseek-reasoner`、`qwen-vl-plus` / `qwen-vl-max`），文本 `max_tokens` 强制封顶 2048，视觉请求体上限 2MB，消息体做角色 / 条数 / 长度校验，图片仅接受 `data:image/(png|jpeg|webp);base64,`；
-  - 防刷限流：按「访问者 IP + 北京时间当日 + provider」计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天自动清理过期计数；
+  - 防刷限流：按“访问者 IP + 北京时间当日 + provider”计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天自动清理过期计数；
   - 通行码与环境变量 `DEMO_PASSCODE` 一致时放行，且不计入访客与全局额度（路演 / 评委复核场景）；
   - 每次响应通过 `X-AI-Remaining` / `X-AI-Limit` / `X-AI-Bypass` / `X-AI-Channel` 响应头回传剩余额度，并 `Access-Control-Expose-Headers` 允许跨域读取；超限返回 HTTP 429 + 中文 JSON 提示；
   - `GET /api/ai-proxy?action=status` 返回两个通道是否已配置、当前访客剩余额度与通行码是否解锁。
-- 新增 `src/lib/publicQuota.ts`：公共体验通道状态机（unknown / checking / available / unavailable）、剩余额度刷新、通行码本地读写、`applyQuotaFromResponse` 依据响应头实时更新额度，以及 `useAiRunSource` 统一计算「个人 API / 公共免费真 AI / 本地演示」三态来源，供顶栏与设置页共用。
+- 新增 `src/lib/publicQuota.ts`：公共体验通道状态机（unknown / checking / available / unavailable）、剩余额度刷新、通行码本地读写、`applyQuotaFromResponse` 依据响应头实时更新额度，以及 `useAiRunSource` 统一计算“个人 API / 公共免费真 AI / 本地演示”三态来源，供顶栏与设置页共用。
 - `src/services/aiClient.ts` 升级为三层优先级：个人 Key 直连（不限流）→ 公共 `/api/ai-proxy`（消耗每日额度）→ 本地演示；解析失败、429、未配置或离线时均把中文原因通过 `fallbackReason` 回传页面；新增 `'public'` 来源标识贯穿摸底、排课、课堂总结、自适应出题、错题识图与手写批改。
-- `src/components/layout/TopBar.tsx` 新增 AI 运行来源徽章；`src/pages/Settings.tsx` 新增「AI 运行来源」卡片（文本 / 视觉分行展示、刷新额度）与折叠式「路演 / 评委通行码」输入；视觉状态提示区分个人 Key 强制演示、公共体验兜底与纯本地演示三种情形。
+- `src/components/layout/TopBar.tsx` 新增 AI 运行来源徽章；`src/pages/Settings.tsx` 新增“AI 运行来源”卡片（文本 / 视觉分行展示、刷新额度）与折叠式“路演 / 评委通行码”输入；视觉状态提示区分个人 Key 强制演示、公共体验兜底与纯本地演示三种情形。
 - 新增 `vercel.json`：`rewrites` 使用负向先行断言排除 `/api/*`，确保 SPA 路由回退不拦截云函数；云函数 `maxDuration` 60 秒。
 - 重写 `.env.example`：只保留变量名与用途注释（`VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`、`DEEPSEEK_API_KEY`、`QWEN_API_KEY`、`DEMO_PASSCODE`、`VITE_PROXY_BASE_URL`），不含任何真实值。
 
@@ -400,6 +400,31 @@
 
 ---
 
+### 2026-12-13 · 第 7.1 阶段（视觉素材升级）
+
+**目标**
+- 保持全部业务逻辑零改动，仅把品牌 Logo、三大学科封面与空状态配图替换为更耐看的极简 3D 编辑风位图，并重打 Windows 安装包。
+
+**主要改动**
+- 视觉素材：品牌 Logo（`public/logo.png` 256×256、`build/icon.png` 512×512 圆角透明底）、PWA 与 Apple Touch 图标（`public/icon-192.png`、`public/icon-512.png`）、三大学科封面（`public/assets/cover-finance.jpg`、`cover-math.jpg`、`cover-english.jpg`，800×450）与空状态配图（`public/assets/empty-study.jpg`，640×480）全部换为压轻后的位图版本。
+- 引用路径：`index.html` 标签页图标改为 `./icon-192.png`（type 同步改为 `image/png`）；`Sidebar.tsx`、`TopBar.tsx` 的 Logo 改为 `./logo.png` 并保留 `rounded-lg object-cover`；`SubjectDiagnostic.tsx` 三大学科封面改为 `.jpg`，封面容器改为 `aspect-video` + `overflow-hidden` + `object-cover` 满铺无变形；`Overview.tsx`、`DailyPlan.tsx`、`Mistakes.tsx` 空状态图改为 `.jpg` 并加 `rounded-lg object-cover mix-blend-multiply`，与白底卡片无缝融合。
+- `public/sw.js`：`SHELL_CACHE` 升级为 `studyflow-shell-v2`（旧浏览器升级时自动清除 v1 缓存），预缓存清单移除 `favicon.svg` / `logo.svg`，改为 `logo.png`。
+- 兼容保留：原 `public/logo.svg`、`public/favicon.svg` 与 `public/assets/*.svg` 作为降级备份保留在仓库中，页面已不再引用；`scripts/generate-icons.mjs` 仅作为历史几何图标生成脚本保留，不作为新品牌图标的来源。
+- 文档：`README.md`、`PROJECT_NOTES.md` 如实披露素材由 Nano Banana（AI 生图模型）定制生成并经本机压缩；`docs/COMPETITION_POST.md` 将“`file://` 下自动切换 HashRouter”修正为“`app://` 本地协议下自动切换 HashRouter”，与 `electron/main.cjs` 实际实现一致。
+
+**线上部署信息补充**
+- 正式公开在线体验地址：`https://studyflow-ai-9k4.pages.dev`（Cloudflare Pages，已自带 CORS 的 `functions/api/ai-proxy.ts` 同源代理，公共免费真 AI 通道 + 路演暗号无限畅用）。
+- 重打 Windows 安装包时通过环境变量 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev` 注入，使桌面端默认复用该公共通道（已核对打包产物 `app.asar` 内确实内联了该域名）。
+- `electron-builder.yml`：将 `signAndEditExecutable: false` 调整为 `signExecutable: false`，只跳过代码签名、保留图标与文件元数据写入，使安装包与免安装版主程序真正带上新的圆角品牌图标（仍未引入任何证书）。
+
+**自检结果**
+- `tsc -b`：零错误；`oxlint`：0 warning / 0 error（48 个文件）；`vite build`：成功，最大产物为 `index` 282 kB、`vendor-katex` 259 kB，无大于 500 kB 的 chunk 告警。
+- 构建产物核对：`dist/index.html` 图标指向 `./icon-192.png`；`dist/sw.js` 为 `studyflow-shell-v2` 且预缓存 `./logo.png`；打包 JS 中已包含 `cover-finance.jpg`、`cover-math.jpg`、`cover-english.jpg`、`empty-study.jpg`、`./logo.png` 与 `aspect-video`。
+- 生产预览 HTTP 自检（`vite preview`）：`/`、`/logo.png`、`/icon-192.png`、`/assets/cover-finance.jpg`、`/assets/cover-math.jpg`、`/assets/cover-english.jpg`、`/assets/empty-study.jpg` 全部返回 200，无 404。
+- 重新打包：`release/StudyFlow-AI-Setup-1.0.0.exe` 约 122.2 MB（128,094,134 字节），`release/win-unpacked` 同步更新。
+
+---
+
 ## 二、第三方开源依赖清单
 
 > 版本为当前实际安装版本；开源协议以各包 `package.json` 声明为准。
@@ -432,10 +457,11 @@
 
 1. **图标**：使用 `lucide-react`，图标遵循 ISC 协议，可自由商用。
 2. **字体**：界面系统字体栈（PingFang SC / Microsoft YaHei / Inter / system-ui），均为操作系统或开源字体；KaTeX 数学字体随 `katex` 包分发，遵循 MIT 协议。
-3. **视觉素材（本项目原创）**：
-   - 品牌 Logo（`public/logo.svg`、`public/favicon.svg`）、三大学科封面微插画（`public/assets/cover-finance.svg`、`cover-math.svg`、`cover-english.svg`）与空状态插画（`public/assets/empty-study.svg`）均为本项目手写 SVG 线条图形，无第三方素材版权风险。
-   - 多端位图图标（`public/icon-192.png`、`public/icon-512.png`、`build/icon.png`）由仓库内 `scripts/generate-icons.mjs` 以几何图形程序化绘制并由 Node 内置 `zlib` 编码生成，不含外部图片资源，可随源码一并分发。
-   - 本阶段未引入任何 AI 生成图片或商业图库资源。
+3. **视觉素材（Nano Banana 定制生成）**：
+   - 品牌 Logo（`public/logo.png`）、三大学科封面微插画（`public/assets/cover-finance.jpg`、`cover-math.jpg`、`cover-english.jpg`）与空状态插画（`public/assets/empty-study.jpg`）由参赛者使用 **Nano Banana（Google AI 生图模型）** 定制生成，并经本机无损 / 轻量压缩后接入项目（PNG 最大 512×512、JPG 单张约 19~23 KB）。
+   - 上述素材 **仅用作视觉装饰**（品牌标识、学科卡片顶部横幅、空状态插画），未用于拼装任何可交互 UI，页面结构与交互全部由本项目手写 React 组件实现。
+   - 多端位图图标（`public/icon-192.png`、`public/icon-512.png`、`build/icon.png`）由同一品牌 Logo 按多端规范缩放生成（含 512×512 抗锯齿圆角透明底版本用于 Windows 桌面图标）。
+   - 仓库中保留的 `public/logo.svg`、`public/favicon.svg` 与 `public/assets/*.svg` 为早期手写 SVG 版本，作降级备份，页面已不再引用。
 4. **外部 AI 服务**：
    - 文本推理：DeepSeek（用户自带 API Key，或使用本项目 Vercel 云函数提供的公共体验额度）。
    - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key，或使用公共体验额度；均不可用时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
@@ -461,6 +487,8 @@
 
 ## 五、参赛交付核对
 
+**正式公开在线体验地址**：`https://studyflow-ai-9k4.pages.dev`（Cloudflare Pages 自动部署，无需注册即可进入游客体验模式；公共免费真 AI 通道已开启，路演 / 评委暗号可无限畅用）。
+
 ### 5.1 关键开发截图（存于 `docs/screenshots/`）
 
 | 文件 | 内容 |
@@ -476,7 +504,7 @@
 
 | 产物 | 路径 | 体积 |
 | --- | --- | --- |
-| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 121.3 MB（127,174,427 字节） |
+| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 122.2 MB（128,094,134 字节，第 7.1 阶段重打：新品牌图标 + 内置公共真 AI 通道地址） |
 | 免安装目录版 | `release/win-unpacked/StudyFlow AI.exe` | 随目录分发 |
 
 ### 5.3 开发会话记录（交稿核对用）

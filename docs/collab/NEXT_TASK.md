@@ -1,103 +1,114 @@
-# 第 4 阶段任务单（NEXT_TASK）— 1 项小微修 + 错题试卷分析与错题本（Qwen-VL/Mock + IndexedDB）+ 课堂总结与公式速查卡（DeepSeek）
+# 第 5 阶段任务单（NEXT_TASK）— 2 项精准微修 + 出题考考我（自适应难度）+ 平板触屏笔防误触手写画板与逐行批改
 
 - 签发日期：2026-12-13
-- 对应模块：模块 4（错题试卷分析 + 课堂内容与公式总结）
+- 对应模块：模块 5（出题考考我 + 平板触屏笔手写画板与逐行批改）
 - 赛事截止日：2026-12-25（剩余 12 天）
 
 > **TRAE CN 省积分操作指引（3500 积分预算必看）**
-> - **是否新开 TRAE 会话**：**强烈建议新开一个干净的 TRAE 会话**再发送执行提示词，切断第 3 阶段长上下文，最省积分。
-> - **建议模型档位**：本阶段首次正式启用 `idb`（IndexedDB 图片存储）、封装图片压缩、打通 Qwen-VL 视觉分析（含高保真分学科 Mock 兜底）+ 掌握度联动扣分/复盘回升 + DeepSeek 课堂字幕/讲义公式卡片提炼，建议使用 **主力强编程档模型** 一次成型；完成后如仅微调小样式再切回 **轻量/快速档**。
-> - **核心合规与暂跳过充值红线**：
->   - **严禁引入外部知识库或 `pdfjs-dist` 等 PDF 解析依赖**；课堂总结仅读取纯文本（`.srt` / `.txt` / `.md` 或直接粘贴）。
->   - **现阶段暂跳过通义千问 Qwen-VL 充值与真实扣费联调**：必须把 `callQwenVision` 真实请求协议完整写好，未填写 Qwen-VL Key 或开启视觉演示模式时，自动走**按三大学科定制的高保真本地 Mock 批改**，后续用户充值填 Key 后零代码改动直接切换实时识图。
->   - **范围边界**：严禁越界实现第 5 阶段（出题考考我、平板触屏笔手写画板）或第 6 阶段（PWA、Electron 打包）。
+> - **是否新开 TRAE 会话**：**强烈建议新开一个干净的 TRAE 会话**再发送执行提示词，彻底切断第 4 阶段长上下文，最省积分。
+> - **建议模型档位**：本阶段是整套参赛作品的核心亮点（自适应出题 + 原生 HTML5 Canvas + Pointer Events 触屏笔压感与防误触手写画板 + 导出 PNG 逐行批改 + 错题本与掌握度闭环），强烈建议使用 **主力强编程档模型** 一次性高水准落地；完成后若只微调画板细节再切 **轻量/快速档**。
+> - **核心红线提醒**：
+>   - **严禁引入臃肿第三方绘图库、外部知识库或 PDF 解析依赖**，手写画板完全基于原生 HTML5 Canvas + Pointer Events 实现。
+>   - **继续暂跳过通义千问 Qwen-VL 充值**：逐行手写批改完整封装 `callQwenVision` 真实请求，未填 Qwen-VL Key 或开启视觉演示模式时，自动平滑走**高保真逐行步骤批改 Mock**，后续填 Key 零改动切换。
+>   - **范围边界**：本阶段严禁提前做第 6 阶段（PWA manifest / service worker、Electron 主进程配置与 Windows 安装包构建、KaTeX 拆包）。
 
 ---
 
-## 一、前置微修（1 项，约 1 分钟）
+## 一、前置微修（2 项，约 2 分钟）
 
-- **新课打卡同步推进章节进度显示（`src/store/AppContext.tsx`）**：
-  - 在 `toggleStudyTask` 中，当 `task.type === 'new_chapter' && completing && task.chapterId` 激活该章知识点时，查找该章在当前学科（及英语子方向）大纲中的 `order`；
-  - 若当前 `progressByKey[key]` 不存在，或该章 `order` 大于当前进度章节的 `order`，同步更新 `progressByKey[key]` 的 `currentChapterId` 为 `task.chapterId`，使首页概览的“当前进度”与已学知识点数完全一致。
+1. **修正真 API Prompt 中的反斜杠转义示例（`src/services/aiClient.ts`）**：
+   - 将第 610 行与第 722 行中多写了一层的 `'（如 \\\\int 应写为 \\\\\\\\int）'` 修正为 `'（如 \\int 应写为 \\\\int）'`（与第 345 行保持一致），避免真实调用 DeepSeek / Qwen-VL 时输出多余双反斜杠。
+2. **优化错题“已掌握”封顶回退精度（`src/types/study.ts` + `src/store/AppContext.tsx`）**：
+   - 在 `MistakeRecord` 增加可选字段 `masteredDeltas?: Record<string, number>`；
+   - `updateMistakeStatus` 切至 `mastered` 时，对每个关联知识点记录实际增加值 `Math.max(0, Math.min(6, 95 - node.masteryScore))`；切回 `pending` / `reviewing` 时优先按 `masteredDeltas[node.id]`（兼容旧记录回退到 `masteredBonusApplied ?? 0`）精确扣除，确保任何分数下绝对对称。
 
 ---
 
-## 二、第 4 阶段核心功能需求（模块 4：错题试卷分析 + 课堂内容与公式总结）
+## 二、第 5 阶段核心功能需求（模块 5：出题考考我 + 平板触屏笔手写逐行批改）
 
-### 2.1 IndexedDB 图片存储与前端图片压缩（`src/lib/mediaDb.ts` + `src/lib/imageUtils.ts`）
-- **新增 `src/lib/mediaDb.ts`（使用已安装的 `idb` 包）**：
-  - 打开 IndexedDB 数据库（如 `studyflow_media_v1`，对象仓库 `images`），按 `{ id, accountId, dataUrl, createdAt }` 存储错题原图，避免大体积 base64 撑爆 LocalStorage 5MB 上限；
-  - 提供清晰异步 API：`saveMediaImage(id, accountId, dataUrl)`、`getMediaImage(id)`、`deleteMediaImage(id)`、`deleteAccountMedia(accountId)`；
-  - 在 `AppContext.tsx` 的 `deleteAccount(id)` 中顺手触发 `deleteAccountMedia(id)`（静默 catch），确保删号后图片存储一并清空；
-  - 若运行环境不支持 IndexedDB（极少数隐私模式），平滑降级为内存 Map 或压缩后小图兜底不白屏。
-- **新增 `src/lib/imageUtils.ts`（纯浏览器 Canvas 压缩 + 示例错题图生成）**：
-  - `compressImageFile(file: File, maxEdge = 1280, quality = 0.82): Promise<string>`：把用户上传的 JPG / PNG / WebP 照片等比缩放并压缩为 DataURL（兼顾清晰度与体积，后续给 Qwen-VL 识图也更省 Token、不超时）；
-  - `createDemoMistakeImage(subjectId, direction?): string`：用离屏 Canvas 实时绘制一张极简白底黑字“模拟手写/试卷错题预览图” DataURL（例如高数积分题、金融现值/久期题、英语长难句题），供“一键填入示例错题图”功能使用，让评委即使本地没有试卷照片也能 1 秒体验完整图文识别闭环！
+### 2.1 数据契约扩充与闭环联动（`src/types/study.ts`、`src/store/AppContext.tsx`）
+- 在 `src/types/study.ts` 新增模块 5 类型：
+  - `QuizDifficulty = 'basic' | 'intermediate' | 'challenge'`（基础 / 进阶 / 挑战）及中文标签映射 `QUIZ_DIFFICULTY_LABELS`；
+  - `QuizMode = 'weak_points' | 'chapter'`（薄弱点智能出题 / 按指定章节出题）；
+  - `QuizTypePreset = 'mixed' | 'subjective' | 'choice'`（混合测验 2 选择 + 1 主观推导 / 专项手写推导 2 题 / 快速单选 4 题）；
+  - `QuizQuestion`：
+    - `id`、`type: 'choice' | 'subjective'`、`difficulty: QuizDifficulty`
+    - `stem`（题干，支持 KaTeX）、`options?: string[]`（选择题 4 选项）
+    - `referenceAnswer`（选择题为选项索引字符串 `'0'..'3'`；主观题为标准答案与核心步骤 LaTeX）
+    - `explanation`（完整解析，支持 KaTeX）、`hint?: string`（主观题可选解题提示）
+    - `chapterId`、`chapterTitle`、`knowledgeId`、`knowledgeName`
+  - `HandwritingStepFeedback`：`{ step: string; status: 'correct' | 'error' | 'warning'; comment: string }`
+  - `HandwritingGradeResult`：
+    - `isCorrect: boolean`
+    - `score: number`（0–100）
+    - `recognizedSteps: HandwritingStepFeedback[]`（逐行推导批改，支持 KaTeX）
+    - `errorSummary: string`（整体错因或改进建议）
+    - `standardSolution: string`（标准推导过程，支持 KaTeX）
+    - `isDemo: boolean`
+- 在 `src/store/AppContext.tsx` 新增/微调两个闭环方法：
+  - **新增 `applyQuizOutcome(subjectId, direction, knowledgeId, correct)`**：
+    - 仅在某题首次判分时调用（页面状态防重复触发）：
+    - 若 `correct === true`：对应 `KnowledgeNode.masteryScore` 增加 `+4`（封顶 `95`，`>= 60` 解除 `isWeak`），更新 `lastPracticedAt`，返回实际变化值 `delta`；
+    - 若 `correct === false`：对应 `KnowledgeNode.masteryScore` 扣减 `-6`（保底 `15`，`< 60` 设为 `isWeak = true`），更新 `lastPracticedAt`，返回实际变化值 `delta`（如 `-6`）；
+    - 若当前账号尚未初始化该学科画像，同样从大纲（游客从示例画像）初始化后再变更，并将对应节点标记 `isLearned: true`，确保首页概览与课表立即联动！
+  - **微调 `addMistakeRecord(record, imageDataUrl?, options?: { skipPenalty?: boolean })`**：
+    - 新增可选 `options.skipPenalty`（默认 `false`，保持模块 4 行为完全不变）；
+    - 在模块 5 中，某道题答错时已经通过 `applyQuizOutcome` 扣过一次分，用户点击“一键收入错题本”时传入 `{ skipPenalty: true }`，即可把**手写画板导出 PNG 图 + 识别步骤 + 错因分析**完整写入 IndexedDB 与错题本，且不会重复扣两次分！
 
-### 2.2 数据契约微扩充与持久化（`src/types/study.ts`、`src/lib/storage.ts`、`src/store/AppContext.tsx`）
-在保持向后兼容的前提下做最小扩充：
-- `MistakeRecord` 可选补充字段：
-  - `direction?: EnglishDirection`（支持英语子方向筛选与联动）
-  - `imageKey?: string`（IndexedDB 图像键；保留 `imageDataUrl` 为可选或缩略/展示兼容，持久化到 LocalStorage 时**绝不存几百 KB 大图**，只存轻量 `imageKey` 与结构化文字，页面展示时按 `imageKey` 从 IndexedDB 异步加载）
-  - `userNote?: string`（用户补充的卡壳点/自述错因）
-  - `penaltyApplied?: number`（收录时对每个关联知识点实际扣减的分数记录，如 8 分）
-  - `masteredBonusApplied?: number`（标记“已掌握”时回升的分数记录，如 6 分，防止反复切换状态刷分）
-- `LectureNote` 可选补充字段：
-  - `direction?: EnglishDirection`
-  - `title?: string`（课堂总结标题）
-  - `chapterTitle?: string`
-  - `formulaItems?: Array<{ name: string; latex: string; note: string }>`（结构化公式速查卡片，同时兼容填充 `formulaCards: string[]`）
-  - `sourceType?: 'deepseek' | 'demo'`（标注 DeepSeek 实时提炼或演示模式）
-- `AccountStudyData` 增加字段（并在 `loadStudyStore` 与 `createEmptyAccountStudyData` 中做向后兼容默认 `[]`）：
-  - `mistakes: MistakeRecord[]`
-  - `lectureNotes: LectureNote[]`
-- `AppContext` 新增方法：
-  - `getMistakes(subjectId?, direction?)`
-  - `addMistakeRecord(record, imageDataUrl?)`：保存原图到 IndexedDB + 落盘错题元数据 + **自动扣减对应 `KnowledgeNode.masteryScore`**（每关联知识点 `-8` 分，最低 `15` 分，若 `< 60` 自动设 `isWeak = true`，并确保若个人账号此前未初始化该学科节点则先从大纲初始化对应节点为 `isLearned: true` 再扣分，保证首页概览与后续排课立即可见！）；
-  - `updateMistakeStatus(mistakeId, status: MistakeReviewStatus)`：切换 `pending` / `reviewing` / `mastered`；当首次切至 `mastered` 时，给关联知识点回升 `+6` 分（封顶 `95`，重新计算 `isWeak`）并记录 `masteredBonusApplied`；从 `mastered` 切回 `pending`/`reviewing` 时对称回退 `masteredBonusApplied`，杜绝反复切换刷分；
-  - `deleteMistakeRecord(mistakeId)`：删除错题元数据并同步清理 IndexedDB 图片；
-  - `getLectureNotes(subjectId?, direction?)`、`addLectureNote(note)`、`deleteLectureNote(noteId)`。
+### 2.2 原生 HTML5 Canvas + Pointer Events 平板触屏笔防误触手写画板（`src/components/HandwritingPad.tsx`）
+打造极具质感、响应跟手的极简学术草稿与手写答题画板（零外部绘图库依赖）：
+1. **核心触屏笔防误触机制（必现亮点）**：
+   - Canvas 元素强制设置 `style={{ touchAction: 'none' }}`（防止 iPad / 安卓平板 / 触摸屏笔记本手写时页面乱滚或误缩放），并在 `pointerdown` 时调用 `setPointerCapture(e.pointerId)` 保证快速运笔不断线；
+   - 提供顶部工具栏开关：**“防手掌误触（仅笔/鼠标）”**（`penOnly` 状态）：
+     - 开启时：只允许 `e.pointerType === 'pen'` 或 `e.pointerType === 'mouse'` 绘制，**彻底忽略 `e.pointerType === 'touch'`**（手掌贴屏稳如纸面，电脑鼠标依然可流畅测试！）；
+     - 智能自动激活：当画布首次侦测到真实触屏笔事件 `e.pointerType === 'pen'` 时，自动打开 `penOnly` 并在工具栏显示小徽章“已识别触屏笔 · 防误触已开启”；
+     - 关闭时：允许手指、触屏笔与鼠标共同书写（照顾无笔手机用户临时草稿）。
+2. **丝滑笔锋与高分屏清晰度**：
+   - 基于 `window.devicePixelRatio` 缩放内部像素缓冲区，字迹锐利不糊；窗口 `ResizeObserver` 尺寸变化时按矢量笔画历史（Strokes 数组）重绘，**绝不因横竖屏或面板展开而丢失已有笔迹**！
+   - 使用二次贝塞尔曲线（中点平滑）连接点列，消除折线锯齿；
+   - **压感粗细**：当 `e.pointerType === 'pen'` 且 `e.pressure > 0` 时，按压感平滑动态调节线宽；鼠标或无压感设备按所选档位（细 `2px` / 中 `3.5px` / 粗 `5.5px`）稳定绘制。
+3. **极简学术工具栏**：
+   - 书写工具：钢笔（3 档粗细）/ 橡皮擦（基于 `destination-out` 或白色覆盖，推荐记录在笔画栈中以便完美支持撤销/重做与更换底纸！注意：若底纸单独作为 CSS 背景或导出前底层绘制，橡皮擦可用透明擦除或记录 `isEraser` 在独立笔迹层合成，这样换底纸、撤销、重做全都不会擦掉底纸网格，体验极佳！）；
+   - 墨水色：深黑 `#0f172a`（默认）、深蓝 `#1d4ed8`、批注红 `#dc2626`；
+   - 底纸模式：纯白 / 横线笔记纸 / 数学方格网格；
+   - 操作按钮：撤销（Undo）、重做（Redo）、清空画布、放大/还原画布高度（方便长公式推导）；
+   - **一键“填入示例手写推导”（评委零硬件友好按钮）**：用离屏或矢量模拟在画布上快速绘制一段清晰的“模拟手写推导草稿”（按当前题目学科生成，含 3~4 行清晰公式/步骤且带 1 处典型易错步骤），让没有手写笔的评委 1 秒体验导出 PNG + 逐行批改闭环！
+   - **导出功能**：暴露 `exportPngDataUrl(): string`（合成纯白背景 + 清晰高对比笔迹，去掉杂乱网格线以提高视觉模型识字率，输出 PNG DataURL），并提供“保存 PNG 图片”辅助下载按钮与主按钮回调。
 
-### 2.3 统一 AI 错题视觉分析 & 课堂文本总结服务（`src/services/aiClient.ts` + `src/data/module4Demo.ts`）
-所有大模型网络请求必须严格收口在 `src/services/aiClient.ts`，禁止在组件里写 `fetch`：
-1. **错题试卷视觉分析 `analyzeMistakeImage(params, qwenConfig, forceDemo)`**：
-   - 入参：图片 DataURL、`subjectId`、`direction`、`gradeLabel`、当前学科的可用知识点列表（供模型直接匹配真实 `knowledgeIds`）、用户可选备注 `userNote`；
-   - **真实模式判断**：仅当 `!forceDemo && isModelConfigured(qwenConfig)` 时，调用 `callQwenVision` 发送结构化 Prompt，要求返回严格 JSON：`{ recognizedLatex, errorDiagnosis, standardSolution, knowledgeIds }`，复用 `extractJSON` 清洗并校验 `knowledgeIds` 必须全部来自当前学科大纲真实节点；
-   - **暂跳过千问充值时的默认高保真降级（`src/data/module4Demo.ts`）**：
-     - 当未填 Qwen-VL Key、开启了“视觉演示模式”或请求报错时，自动根据当前所选学科（金融学 / 高等数学 / 英语 CET-4 / CET-6 / IELTS）返回贴合该学科、含真实 LaTeX 公式（高数/金融）或长难句/语法结构（英语）、错因诊断、标准解析与**真实匹配本学科大纲 `knowledgeIds`** 的结构化分析结果，标注 `isDemo: true`；
-     - 界面明确提示：“当前为视觉演示模式（Mock Demo），已完整演示错因分析与掌握度扣分联动；待充值配置通义千问 Qwen-VL API Key 后零改动切换实时识图。”
-2. **课堂内容与公式总结 `summarizeLectureText(params, deepseekConfig)`**：
-   - 新增纯前端字幕清洗工具（可放 `src/lib/subtitle.ts`）：解析上传的 `.srt` / `.txt` / `.md` 文件，自动剥离 `.srt` 编号行与 `00:01:23,450 --> 00:01:26,100` 时间轴，合并为干净课堂文本；支持字符截断保护（如超过 12000 字时温和提示并截取前 12000 字，防止超长上下文报错）；
-   - 入参：清洗后的课堂文本、`source`（如文件名或“粘贴网课笔记”）、`subjectId`、`direction`、`gradeLabel`、用户指定或可选关联的章节清单；
-   - 当 `isModelConfigured(deepseekConfig)` 时，调用 `chatDeepSeek` 要求返回严格 JSON：`{ title, chapterId, outline: string[], formulaItems: [{ name, latex, note }], highFreqPoints: string[] }`，复用 `extractJSON` 校验；
-   - 未填 DeepSeek Key、游客模式或请求失败时，自动降级为 `module4Demo.ts` 的**按当前学科与文本关键词适配的高保真本地总结演示结果**（含真实 KaTeX 公式卡片，英语科目则为“核心句型 / 写作模板 / 语法结构卡片”），标注 `sourceType: 'demo'`。
+### 2.3 统一 AI 自适应出题 + 手写逐行批改服务（`src/services/aiClient.ts` + `src/data/module5Demo.ts`）
+所有大模型调用继续严格收口在 `src/services/aiClient.ts`：
+1. **`generateAdaptiveQuiz(params, deepseekConfig)`**：
+   - 入参：`gradeLabel`、`subjectId`、`subjectLabel`、`direction`、`directionLabel`、`mode`（`weak_points` / `chapter`）、`difficulty`（`basic` / `intermediate` / `challenge`）、`typePreset`（`mixed` / `subjective` / `choice`）、目标知识点列表（`weak_points` 模式传薄弱/低分已学知识点，`chapter` 模式传该章节下知识点）；
+   - 当 `isModelConfigured(deepseekConfig)` 时，调用 `chatDeepSeek` 返回严格 JSON 题目数组（按 `typePreset` 生成对应数量的选择题与主观推导题；主观题必须适合在草稿纸/画板上分步推导或书写关键句子/公式），复用 `extractJSON` 清洗并严格校验 `knowledgeId` 来自当前学科大纲、反斜杠提示写法规范；
+   - 未填 DeepSeek Key、游客模式或调用失败时，平滑降级到 `src/data/module5Demo.ts` 的**分学科（金融学 / 高数 / 英语三子方向）× 三档难度 × 选择与主观推导题库**，按当前模式与目标知识点筛选出题并标注“演示题库模式（配置 DeepSeek API Key 可解锁实时自适应出题）”。
+2. **`gradeHandwritingAnswer(params, qwenConfig, forceDemo)`**：
+   - 入参：`question: QuizQuestion`、`imageDataUrl: string`（画板导出 PNG）、`gradeLabel`、`subjectLabel`；
+   - 仅当 `!forceDemo && isModelConfigured(qwenConfig)` 时，调用 `callQwenVision` 对手写推导图片做逐行步骤审阅，要求返回严格 JSON `{ isCorrect, score, recognizedSteps: [{ step, status, comment }], errorSummary, standardSolution }`；
+   - 未填 Qwen-VL Key、开启视觉演示模式或请求失败时，自动走 `module5Demo.ts` 的**与当前主观题强匹配的高保真逐行批改 Mock**（例如：第 1 步设元/列式 `correct` ✓、第 2 步计算/符号/语法出现典型失误 `error` ✗ 并给出精准纠偏、第 3 步最终结论 `warning` 提示，附带综合得分、KaTeX 标准解析，并清晰提示“视觉演示模式 Mock，待配置通义千问 Qwen-VL Key 后零改动切换实时逐行批改”）。
+3. **`gradeTextSubjectiveAnswer(params, deepseekConfig)`（可选键盘作答支持）**：
+   - 允许主观题切换到“键盘文本作答”，配置 DeepSeek 时走 `chatDeepSeek` 逐条批改，无 Key 时走本地关键词/高保真演示批改，保证纯电脑端同样顺手。
 
-### 2.4 完整实现 `src/pages/Mistakes.tsx`（极简双 Tab 工作区）
-保持浅色高对比极简风，桌面端与移动端自适应：
-- **顶部区域**：学科切换（金融学 / 高等数学 / 英语 + 英语 `CET-4 / CET-6 / IELTS` 子方向切换）+ 清晰的双标签页切换：
-  - Tab 1：**错题试卷分析与错题本**（带当前学科待复盘计数徽章）
-  - Tab 2：**课堂总结与公式速查卡**（带已保存笔记计数徽章）
-- **Tab 1（错题试卷分析与错题本）**：
-  1. **上传与诊断区**：
-     - 图片选择区（支持点击选择 / 拖拽上传 JPG/PNG/WebP，手机端支持拍照选取）+ **一键“加载示例错题图体验”按钮**（立刻生成对应学科的示例错题图预览）；
-     - 可选输入框：“补充我的卡壳点或错误思路（可选）”；
-     - 主按钮：“AI 识别题目与错因分析”（带当前模式状态提示：视觉演示模式 Mock / Qwen-VL 实时识图）。
-  2. **诊断结果预览与入库确认卡**：
-     - 展示识别出的题干（KaTeX `MathText` 渲染）、错因诊断、标准解析；
-     - 展示匹配到的关联知识点标签，并允许用户微调勾选本学科其他知识点；
-     - 主按钮：“收入错题本并扣减掌握度（-8 分）”→ 点击后写入 IndexedDB 与账号状态，给出清晰联动反馈（“已收录至错题本，关联知识点掌握度已更新，首页与课表将优先复盘”）。
-  3. **错题本列表区**：
-     - 状态筛选器（全部 / 待复盘 / 复盘中 / 已掌握）；
-     - 错题卡片展示缩略图（点击可查看大图弹窗）、LaTeX 题干、关联知识点、演示/真实模式角标、复盘状态三段切换按钮（切至“已掌握”时提示“已掌握，关联知识点掌握度 +6 分”）以及删除按钮。
-- **Tab 2（课堂总结与公式速查卡）**：
-  1. **课堂文本导入与提炼区**：
-     - 支持上传 `.srt` / `.txt` / `.md` 文件（提示“仅支持纯文本字幕或讲义，不解析 PDF”）或直接粘贴网课笔记/课堂逐字稿；
-     - 提供一键“填入本学科示例课堂文本”按钮，方便评委零准备体验；
-     - 可选选择关联章节（也可默认“由 AI 自动匹配章节”）；
-     - 主按钮：“提炼知识大纲与公式速查卡”。
-  2. **总结展示与历史公式卡库**：
-     - 当前总结结果分成 3 个清爽板块：**核心知识大纲**（有序列表）、**重要公式 / 核心结构速查卡片**（响应式 2 列卡片网格，KaTeX 渲染公式 + 名称 + 适用条件，支持一键复制 LaTeX 源码）、**高频考点**（简洁标签）；
-     - 下方列出该学科已保存的课堂总结历史卡片，点击可切换回看，支持删除。
+### 2.4 完整实现 `src/pages/QuizMe.tsx`（极简自适应考测 + 触屏笔手写答题工作台）
+1. **顶部学科与子方向选择**：金融学 / 高等数学 / 英语（含 `CET-4` / `CET-6` / `IELTS` 子方向）。
+2. **紧凑出题配置卡（支持折叠与重新出题）**：
+   - 出题模式切换：**针对薄弱点智能出题**（动态显示当前识别到的薄弱知识点数；若暂无薄弱点自动基于已学/基础知识点出题并温和提示） / **按指定章节出题**（章节下拉框）；
+   - 难度三档选择：**基础 / 进阶 / 挑战**；
+   - 题型组合选择：**混合测验（2 选择 + 1 主观手写，默认） / 专项手写推导（2 主观） / 快速单选（4 选择）**；
+   - 主按钮：“开始出题”（显示生成来源徽章：“DeepSeek 实时出题” / “演示题库模式”）。
+3. **流畅答题与即时反馈区**：
+   - **选择题卡片**：渲染题干与选项（KaTeX `MathText`），选中并点击“核对答案”后立即标绿/标红、展开解析、调用 `applyQuizOutcome` 显示掌握度实时变化（`+4 分` 或 `-6 分`）；答错时出现一键**“收入错题本”**按钮（传 `skipPenalty: true`，点击后变“已收入错题本”防重复收录）。
+   - **主观推导题卡片（核心展示区）**：
+     - 展示题干（KaTeX）、难度与知识点标签、可展开的“查看解题提示（Hint）”；
+     - 提供双作答模式切换标签：**“触屏笔手写画板（推荐）”** / **“键盘文本作答”**；
+     - 手写模式下嵌入 `HandwritingPad`（含防误触开关、压感、笔粗/颜色/橡皮/撤销重做/底纸切换、一键“填入示例手写推导”、一键“保存 PNG”）；
+     - 点击主按钮**“导出手写图并提交逐行批改”**（未落笔时温和提醒“请先在画板书写，或点击填入示例手写推导快速体验”）；
+     - **逐行批改报告卡片**：
+       - 顶部显示模式徽章（“Qwen-VL 实时批改” / “视觉演示模式 Mock”）、得分徽章（如 `65 / 100`）与掌握度变动提示（`+4` / `-6`）；
+       - **逐行步骤时间线/列表**：清晰列出每一步识别出的表达式（KaTeX 渲染）+ 状态图标（绿钩 `正确` / 红叉 `错误定位` / 黄标 `需完善`）+ 逐行点评；
+       - 展示整体错因总结与 KaTeX 标准推导过程；
+       - 提供醒目按钮：**“将本次手写稿与逐行批改收入错题本”**（把画板导出的 PNG 存入 IndexedDB 并写入错题本，带 `skipPenalty: true` 不二次扣分，点击后可直达 `/mistakes` 查看！）。
+4. **本轮测验总结条**：
+   - 当本组题目全部完成批改后，汇总本轮正确率、平均分与知识点掌握度净变化，提供“再来一组（巩固薄弱点）”或“提升难度挑战”一键按钮。
 
 ---
 
@@ -105,12 +116,12 @@
 
 1. **构建与静态检查**：运行 `npm run build`（`tsc -b && vite build`）和 `npm run lint`，零 error，新增代码零 warning。
 2. **核心链路自测（必做）**：
-   - **前置微修复查**：在 `/plan` 勾选完成一个未学章节的 `new_chapter` 任务后，切回 `/overview` 确认“当前进度”同步前进至该章；
-   - **错题识别与掌握度联动**：在 `/mistakes` 选高等数学 → 点击“加载示例错题图体验” → 点击分析（确认走视觉演示模式 Mock、提示清晰、KaTeX 公式渲染无乱码无裸反斜杠）→ 点击“收入错题本并扣减掌握度” → 刷新浏览器确认错题与图片（来自 IndexedDB）仍完整显示 → 切到 `/overview` 确认对应知识点掌握度已扣分；回到错题本切换为“已掌握”确认分数回升，反复切换不刷分；
-   - **课堂总结与公式卡片**：切换到 Tab 2 → 点击“填入示例课堂文本”或上传 `.srt` 字幕 → 生成大纲、KaTeX 公式卡片与高频考点 → 验证复制公式按钮正常、刷新后历史记录保留；
-   - **多学科与账号隔离**：切金融学、英语 `IELTS` 均正常演示，新建本地账号后错题本与课堂总结互不串号；
-   - **安全与红线复查**：0 硬编码 API Key、0 散落 `fetch`、0 `pdfjs-dist`、0 直角引号。
+   - **前置微修复查**：核对 `aiClient.ts` 反斜杠示例与 `AppContext.tsx` 封顶回退精度；
+   - **出题与选择题联动**：进入 `/quiz` → 选高等数学 → “针对薄弱点智能出题” + “进阶” + “混合测验（2 选择 + 1 主观手写）” → 生成题目，完成 2 道选择题核对，确认 KaTeX 渲染正常、掌握度 `+4 / -6` 联动生效；
+   - **平板触屏笔手写画板全链路**：在主观推导题中，测试钢笔绘制、切换颜色/粗细、橡皮擦、撤销/重做、切换网格/横线底纸、打开“防手掌误触（仅笔/鼠标）”开关、以及点击“填入示例手写推导” → 点击“导出手写图并提交逐行批改” → 确认输出逐行正确/错误高亮报告（演示模式提示清晰）→ 点击“将手写稿收入错题本” → 切到 `/mistakes` 确认该条手写错题及画板 PNG 图完整显示且来自 IndexedDB，切到 `/overview` 确认掌握度已更新且未双重扣分；
+   - **多学科与账号隔离**：切金融学、英语 `IELTS` 及不同难度档位均正常出题与批改，刷新后已入错题本与掌握度变更持久保留；
+   - **安全与红线复查**：0 硬编码 API Key、0 散落 `fetch`、0 `pdfjs-dist`、0 直角引号、0 第三方重型画板依赖。
 3. **报告与提交**：
-   - 更新 `PROJECT_NOTES.md`（追加第 4 阶段开发过程、IndexedDB 方案说明、解决的问题与阶段勾选进度）；
-   - 更新 `docs/collab/TRAE_REPORT.md`（记录本阶段改动文件、构建与实测结果、Qwen-VL Mock 与 DeepSeek 课堂总结说明）；
+   - 更新 `PROJECT_NOTES.md`（追加第 5 阶段开发记录、原生 Canvas + Pointer Events 防误触方案说明与阶段勾选进度）；
+   - 更新 `docs/collab/TRAE_REPORT.md`（记录本阶段改动文件、构建与浏览器实测结果、画板与逐行批改说明）；
    - 复查无凭据泄露后 `git add`、`git commit`、`git push origin main`。

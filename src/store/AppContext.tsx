@@ -11,19 +11,45 @@ import { getAllKnowledge, getChapters, progressKey } from '@/data/curriculum'
 import { getDemoMastery, getDemoStudyPlan } from '@/data/demo'
 import {
   loadAccountStore,
+  loadDiagnosticDrafts,
+  loadPendingJobs,
+  loadQuizDraft,
+  loadQuizDrafts,
   loadStudyStore,
+  pendingJobKey,
+  recoverInterruptedJobs,
+  removeAccountDrafts,
+  removeDiagnosticDraft,
+  removeQuizDraft,
   saveAccountStore,
+  saveDiagnosticDraft,
+  savePendingJobs,
+  saveQuizDraft,
   saveStudyStore,
+  subjectKeyOf,
+} from '@/lib/storage'
+import type {
+  ActiveDiagnosticDraft,
+  ActiveQuizDraft,
+  DiagnosticDraftStore,
+  PendingAIJob,
+  PendingJobStore,
+  QuizDraftStore,
 } from '@/lib/storage'
 import { deleteAccountMedia, deleteMediaImage, saveMediaImage } from '@/lib/mediaDb'
+import { recomputeKnowledgeNodes } from '@/lib/mastery'
 import { isSupabaseConfigured } from '@/lib/supabase'
 import {
   buildSanitizedSnapshot,
   mergeAiPreferencesKeepKeys,
+  normalizeEvidence,
   restoreThumbnailsToMediaDb,
   validateSnapshot,
 } from '@/lib/snapshot'
 import type { StudyArchiveSnapshot } from '@/lib/snapshot'
+import { generateAdaptiveQuiz, generateDiagnosticQuiz } from '@/services/aiClient'
+import type { AdaptiveQuizParams } from '@/services/aiClient'
+import { QUIZ_DIFFICULTY_LABELS, QUIZ_MODE_LABELS } from '@/types/study'
 import {
   getCloudSession,
   pullCloudSnapshot,
@@ -39,6 +65,7 @@ import type {
   AccountStore,
   AccountStudyData,
   AIConfig,
+  AttemptRecord,
   DiagnosticResult,
   EnglishDirection,
   GradeLevel,
@@ -47,12 +74,41 @@ import type {
   LectureNote,
   MistakeRecord,
   MistakeReviewStatus,
+  QuizHistoryRecord,
+  QuizQuestion,
   StudyPlan,
   SubjectId,
 } from '@/types/study'
 import type { StudyDataStore } from '@/lib/storage'
 import { AppContext } from './appContext'
-import type { AppContextValue, CloudSyncStatus } from './appContext'
+import type {
+  AdaptiveQuizStartRequest,
+  AppContextValue,
+  CloudSyncStatus,
+  DiagnosticStartRequest,
+} from './appContext'
+
+/** 校验 AI 返回题目结构：题干与解析非空、选择题选项与正确项下标合法 */
+function isValidQuizQuestion(question: QuizQuestion): boolean {
+  if (!question?.stem?.trim() || !question?.explanation?.trim()) return false
+  if (!question.knowledgeId) return false
+  if (question.type === 'choice') {
+    const options = question.options ?? []
+    if (options.length < 2) return false
+    const answerIndex = Number(question.referenceAnswer)
+    if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= options.length) {
+      return false
+    }
+  }
+  return true
+}
+
+/** 生成任务的中文摘要，便于恢复提示里说明上次在做什么 */
+function jobSummary(params: AdaptiveQuizParams): string {
+  return `${params.subjectLabel} · ${QUIZ_MODE_LABELS[params.mode]} · ${
+    QUIZ_DIFFICULTY_LABELS[params.difficulty]
+  }`
+}
 
 function ensureGuest(store: AccountStore | null): AccountStore {
   const accounts = store?.accounts ?? []
@@ -80,6 +136,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('local')
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null)
   const [cloudError, setCloudError] = useState<string | null>(null)
+
+  /* ---------- 进行中草稿、后台任务与专注模式 ---------- */
+  const [quizDrafts, setQuizDrafts] = useState<QuizDraftStore>(() => loadQuizDrafts())
+  const [diagnosticDrafts, setDiagnosticDrafts] = useState<DiagnosticDraftStore>(() =>
+    loadDiagnosticDrafts(),
+  )
+  const [pendingJobs, setPendingJobs] = useState<PendingJobStore>(() => recoverInterruptedJobs())
+  const [quizFocusMode, setQuizFocusMode] = useState(false)
+  /** 幂等计分去重索引：accountId::attemptId */
+  const attemptsIndexRef = useRef<Set<string>>(new Set())
 
   /** 最新状态引用，供异步同步流程读取，避免闭包拿到旧值 */
   const storeRef = useRef(store)
@@ -110,6 +176,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     saveStudyStore(studyStore)
+  }, [studyStore])
+
+  /* 账号切换、云端恢复或状态刷新后重建幂等去重索引 */
+  useEffect(() => {
+    const index = new Set<string>()
+    for (const [accountId, data] of Object.entries(studyStore)) {
+      for (const attempt of data.attempts ?? []) {
+        index.add(`${accountId}::${attempt.attemptId}`)
+      }
+    }
+    attemptsIndexRef.current = index
   }, [studyStore])
 
   const activeAccount = useMemo(
@@ -169,6 +246,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void deleteAccountMedia(id).catch(() => {
       /* 图片清理失败不影响账号删除 */
     })
+    // 清理该账号的草稿与残留生成任务，避免切换账号后串题
+    removeAccountDrafts(id)
+    setQuizDrafts(loadQuizDrafts())
+    setDiagnosticDrafts(loadDiagnosticDrafts())
+    setPendingJobs(loadPendingJobs())
   }, [])
 
   const updateActiveAccount = useCallback((patch: Partial<AccountProfile>) => {
@@ -235,15 +317,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 
   const saveDiagnosticResult = useCallback(
-    (result: DiagnosticResult, updatedNodes: KnowledgeNode[]) => {
+    (result: DiagnosticResult, updatedNodes: KnowledgeNode[], attempts: AttemptRecord[] = []) => {
       updateCurrentStudy((data) => {
         const key = progressKey(result.survey.subjectId, result.survey.direction)
         // 保留最近 10 次摸底记录（最新在前）
         const diagnostics = [result, ...data.diagnostics].slice(0, 10)
+        const existingAttempts = data.attempts ?? []
+        const knownIds = new Set(existingAttempts.map((item) => item.attemptId))
+        const nextAttempts = [
+          ...existingAttempts,
+          ...attempts.filter((item) => !knownIds.has(item.attemptId)),
+        ]
         return {
           ...data,
           knowledgeByKey: { ...data.knowledgeByKey, [key]: updatedNodes },
           diagnostics,
+          attempts: nextAttempts,
         }
       })
     },
@@ -321,16 +410,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if ((task.type === 'review' || task.type === 'practice') && task.knowledgeId && nextNodes) {
           const nodeIndex = nextNodes.findIndex((node) => node.id === task.knowledgeId)
           if (nodeIndex >= 0) {
-            const node = nextNodes[nodeIndex]
-            const previousDelta = task.masteryDeltaApplied ?? 0
-            completionDelta = completing ? Math.max(0, Math.min(5, 95 - node.masteryScore)) : 0
-            const masteryScore = completing
-              ? Math.min(95, node.masteryScore + completionDelta)
-              : Math.max(0, node.masteryScore - previousDelta)
+            // V1.1：掌握度只由作答证据派生，打卡仅记录学习动作，不再直接加减分数
             nextNodes[nodeIndex] = {
-              ...node,
-              masteryScore,
-              isWeak: masteryScore < 60,
+              ...nextNodes[nodeIndex],
               ...(completing ? { lastPracticedAt: now } : {}),
             }
           }
@@ -343,8 +425,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
               ? {
                   ...node,
                   isLearned: true,
-                  masteryScore: 60,
-                  isWeak: false,
                   lastPracticedAt: now,
                 }
               : node,
@@ -402,6 +482,71 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [updateCurrentStudy, activeAccount.isGuest, activeAccount.id],
   )
 
+  /* ---------- 五态掌握度：幂等作答证据 ---------- */
+
+  const getAttempts = useCallback(
+    (subjectId: SubjectId, direction?: EnglishDirection): AttemptRecord[] => {
+      return (currentStudy().attempts ?? []).filter(
+        (attempt) =>
+          attempt.subjectId === subjectId &&
+          (attempt.direction ?? undefined) === (direction ?? undefined),
+      )
+    },
+    [currentStudy],
+  )
+
+  const recordAttempt = useCallback(
+    (attempt: AttemptRecord): { added: boolean; node: KnowledgeNode | null } => {
+      const accountId = storeRef.current.activeAccountId
+      const dedupeKey = `${accountId}::${attempt.attemptId}`
+      if (attemptsIndexRef.current.has(dedupeKey)) return { added: false, node: null }
+
+      const data = studyStoreRef.current[accountId] ?? createEmptyAccountStudyData()
+      if ((data.attempts ?? []).some((item) => item.attemptId === attempt.attemptId)) {
+        attemptsIndexRef.current.add(dedupeKey)
+        return { added: false, node: null }
+      }
+      attemptsIndexRef.current.add(dedupeKey)
+
+      const account = storeRef.current.accounts.find((item) => item.id === accountId)
+      const key = progressKey(attempt.subjectId, attempt.direction)
+      const baseNodes =
+        data.knowledgeByKey[key] ??
+        (account?.isGuest
+          ? getDemoMastery(attempt.subjectId, attempt.direction)
+          : getAllKnowledge(attempt.subjectId, attempt.direction))
+      const markedNodes = baseNodes.map((node) =>
+        node.id === attempt.knowledgeId ? { ...node, isLearned: true } : node,
+      )
+      const nextAttempts = [...(data.attempts ?? []), attempt]
+      const nodes = recomputeKnowledgeNodes(markedNodes, nextAttempts)
+      const node = nodes.find((item) => item.id === attempt.knowledgeId) ?? null
+      const now = new Date().toISOString()
+
+      setStudyStore((prev) => {
+        const current = prev[accountId] ?? createEmptyAccountStudyData()
+        const currentAttempts = current.attempts ?? []
+        if (currentAttempts.some((item) => item.attemptId === attempt.attemptId)) return prev
+        const currentNodes = current.knowledgeByKey[key] ?? markedNodes
+        return {
+          ...prev,
+          [accountId]: {
+            ...current,
+            attempts: [...currentAttempts, attempt],
+            knowledgeByKey: {
+              ...current.knowledgeByKey,
+              [key]: recomputeKnowledgeNodes(currentNodes, [...currentAttempts, attempt]),
+            },
+            updatedAt: now,
+          },
+        }
+      })
+      return { added: true, node }
+    },
+    [],
+  )
+
+  /** 兼容旧签名：内部转发到带唯一 attemptId 的幂等计分逻辑 */
   const applyQuizOutcome = useCallback(
     (
       subjectId: SubjectId,
@@ -409,41 +554,281 @@ export function AppProvider({ children }: { children: ReactNode }) {
       knowledgeId: string,
       correct: boolean,
     ): number => {
-      const key = progressKey(subjectId, direction)
-      const baseNodes =
-        currentStudy().knowledgeByKey[key] ??
-        (activeAccount.isGuest
-          ? getDemoMastery(subjectId, direction)
-          : getAllKnowledge(subjectId, direction))
-      const node = baseNodes.find((item) => item.id === knowledgeId)
-      if (!node) return 0
-
-      const delta = correct
-        ? Math.max(0, Math.min(4, 95 - node.masteryScore))
-        : -Math.max(0, Math.min(6, node.masteryScore - 15))
-      if (delta === 0) return 0
-
-      const now = new Date().toISOString()
-      const nextNodes = baseNodes.map((item) => {
-        if (item.id !== knowledgeId) return item
-        const masteryScore = Math.max(0, Math.min(100, item.masteryScore + delta))
-        return {
-          ...item,
-          isLearned: true,
-          masteryScore,
-          isWeak: masteryScore < 60,
-          lastPracticedAt: now,
-        }
+      const before =
+        getKnowledgeNodes(subjectId, direction).find((item) => item.id === knowledgeId)
+          ?.masteryScore ?? 0
+      const result = recordAttempt({
+        attemptId: genId('attempt'),
+        subjectId,
+        direction,
+        knowledgeId,
+        difficulty: 'intermediate',
+        correct,
+        usedHint: false,
+        source: 'quiz',
+        createdAt: new Date().toISOString(),
       })
+      if (!result.added || !result.node) return 0
+      return result.node.masteryScore - before
+    },
+    [recordAttempt, getKnowledgeNodes],
+  )
 
+  /* ---------- 进行中草稿与后台生成任务 ---------- */
+
+  const saveQuizDraftState = useCallback((draft: ActiveQuizDraft) => {
+    saveQuizDraft(draft)
+    setQuizDrafts(loadQuizDrafts())
+  }, [])
+
+  const clearQuizDraft = useCallback(
+    async (subjectId: SubjectId, direction?: EnglishDirection) => {
+      const accountId = storeRef.current.activeAccountId
+      const draft = loadQuizDraft(accountId, subjectKeyOf(subjectId, direction))
+      removeQuizDraft(accountId, subjectId, direction)
+      setQuizDrafts(loadQuizDrafts())
+      if (!draft) return
+      const kept = new Set(
+        (studyStoreRef.current[accountId]?.mistakes ?? [])
+          .map((item) => item.imageKey)
+          .filter((item): item is string => Boolean(item)),
+      )
+      for (const state of Object.values(draft.states)) {
+        if (state.mediaKey && !kept.has(state.mediaKey)) {
+          await deleteMediaImage(state.mediaKey)
+        }
+      }
+    },
+    [],
+  )
+
+  const getQuizDraft = useCallback(
+    (subjectId: SubjectId, direction?: EnglishDirection): ActiveQuizDraft | null => {
+      return quizDrafts[`${activeAccount.id}::${subjectKeyOf(subjectId, direction)}`] ?? null
+    },
+    [quizDrafts, activeAccount.id],
+  )
+
+  const saveDiagnosticDraftState = useCallback((draft: ActiveDiagnosticDraft) => {
+    saveDiagnosticDraft(draft)
+    setDiagnosticDrafts(loadDiagnosticDrafts())
+  }, [])
+
+  const clearDiagnosticDraft = useCallback(
+    (subjectId: SubjectId, direction?: EnglishDirection) => {
+      const accountId = storeRef.current.activeAccountId
+      removeDiagnosticDraft(accountId, subjectId, direction)
+      setDiagnosticDrafts(loadDiagnosticDrafts())
+    },
+    [],
+  )
+
+  const getDiagnosticDraft = useCallback(
+    (subjectId: SubjectId, direction?: EnglishDirection): ActiveDiagnosticDraft | null => {
+      return (
+        diagnosticDrafts[`${activeAccount.id}::${subjectKeyOf(subjectId, direction)}`] ?? null
+      )
+    },
+    [diagnosticDrafts, activeAccount.id],
+  )
+
+  const getPendingJob = useCallback(
+    (
+      kind: 'quiz' | 'diagnostic',
+      subjectId: SubjectId,
+      direction?: EnglishDirection,
+    ): PendingAIJob | null => {
+      const key = pendingJobKey(activeAccount.id, subjectKeyOf(subjectId, direction), kind)
+      const job = pendingJobs[key]
+      return job && job.kind === kind ? job : null
+    },
+    [pendingJobs, activeAccount.id],
+  )
+
+  const dismissPendingJob = useCallback(
+    (kind: 'quiz' | 'diagnostic', subjectId: SubjectId, direction?: EnglishDirection) => {
+      const key = pendingJobKey(
+        storeRef.current.activeAccountId,
+        subjectKeyOf(subjectId, direction),
+        kind,
+      )
+      const store = loadPendingJobs()
+      delete store[key]
+      savePendingJobs(store)
+      setPendingJobs(store)
+    },
+    [],
+  )
+
+  const startAdaptiveQuiz = useCallback(
+    async (request: AdaptiveQuizStartRequest) => {
+      const account =
+        storeRef.current.accounts.find((item) => item.id === storeRef.current.activeAccountId) ??
+        activeAccount
+      const { params, chapterId } = request
+      const subjectKey = subjectKeyOf(params.subjectId, params.direction)
+      const jobKey = pendingJobKey(account.id, subjectKey, 'quiz')
+      const job: PendingAIJob = {
+        jobId: genId('job'),
+        kind: 'quiz',
+        accountId: account.id,
+        subjectKey,
+        paramsSummary: jobSummary(params),
+        startedAt: new Date().toISOString(),
+        status: 'running',
+      }
+      const runningStore = { ...loadPendingJobs(), [jobKey]: job }
+      savePendingJobs(runningStore)
+      setPendingJobs(runningStore)
+
+      try {
+        const result = await generateAdaptiveQuiz(params, account.aiConfig.deepseek)
+        if (result.questions.length === 0) {
+          throw new Error('AI 未返回可用题目，请稍后重试或换一个章节。')
+        }
+        const invalid = result.questions.filter((question) => !isValidQuizQuestion(question))
+        if (invalid.length > 0) {
+          throw new Error('AI 返回的题目结构不完整，已放弃本次结果，请重新出题。')
+        }
+        const notice =
+          result.source === 'demo' && result.fallbackReason
+            ? `实时出题未成功（${result.fallbackReason}），已回退演示题库；可到设置页测试连通性或配置个人 AI 服务后重试。`
+            : result.source === 'demo'
+              ? '本次使用演示题库出题，完成练习后掌握度会立即联动。'
+              : result.source === 'public'
+                ? '本组题目已生成（本次消耗 1 次公共免费体验额度），选择题即时核对，主观题导出手写图后逐行批改。'
+                : '本组题目已生成，选择题即时核对，主观题导出手写图后逐行批改。'
+        const draft: ActiveQuizDraft = {
+          accountId: account.id,
+          subjectId: params.subjectId,
+          direction: params.direction,
+          config: {
+            mode: params.mode,
+            difficulty: params.difficulty,
+            typePreset: params.typePreset,
+            chapterId,
+          },
+          questions: result.questions,
+          currentIndex: 0,
+          states: {},
+          attemptIds: {},
+          source: result.source,
+          notice,
+          updatedAt: new Date().toISOString(),
+        }
+        saveQuizDraft(draft)
+        setQuizDrafts(loadQuizDrafts())
+
+        const doneStore = loadPendingJobs()
+        delete doneStore[jobKey]
+        savePendingJobs(doneStore)
+        setPendingJobs(doneStore)
+      } catch (err) {
+        const failed: PendingAIJob = {
+          ...job,
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : '出题失败，请稍后重试。',
+        }
+        const failedStore = { ...loadPendingJobs(), [jobKey]: failed }
+        savePendingJobs(failedStore)
+        setPendingJobs(failedStore)
+      }
+    },
+    [activeAccount],
+  )
+
+  const startDiagnosticQuiz = useCallback(
+    async (request: DiagnosticStartRequest) => {
+      const account =
+        storeRef.current.accounts.find((item) => item.id === storeRef.current.activeAccountId) ??
+        activeAccount
+      const { params, currentChapterId, survey } = request
+      const subjectKey = subjectKeyOf(params.subjectId, params.direction)
+      const jobKey = pendingJobKey(account.id, subjectKey, 'diagnostic')
+      const job: PendingAIJob = {
+        jobId: genId('job'),
+        kind: 'diagnostic',
+        accountId: account.id,
+        subjectKey,
+        paramsSummary: `测测水平 · ${params.subjectLabel}`,
+        startedAt: new Date().toISOString(),
+        status: 'running',
+      }
+      const runningStore = { ...loadPendingJobs(), [jobKey]: job }
+      savePendingJobs(runningStore)
+      setPendingJobs(runningStore)
+
+      try {
+        const result = await generateDiagnosticQuiz(params, account.aiConfig.deepseek)
+        if (result.questions.length === 0) {
+          throw new Error('AI 未返回可用题目，请稍后重试。')
+        }
+        const draft: ActiveDiagnosticDraft = {
+          accountId: account.id,
+          subjectId: params.subjectId,
+          direction: params.direction,
+          step: 4,
+          survey,
+          currentChapterId,
+          questions: result.questions,
+          source: result.source,
+          fallbackReason: result.fallbackReason ?? null,
+          updatedAt: new Date().toISOString(),
+        }
+        saveDiagnosticDraft(draft)
+        setDiagnosticDrafts(loadDiagnosticDrafts())
+
+        const doneStore = loadPendingJobs()
+        delete doneStore[jobKey]
+        savePendingJobs(doneStore)
+        setPendingJobs(doneStore)
+      } catch (err) {
+        const failed: PendingAIJob = {
+          ...job,
+          status: 'failed',
+          errorMessage: err instanceof Error ? err.message : '出题失败，请稍后重试。',
+        }
+        const failedStore = { ...loadPendingJobs(), [jobKey]: failed }
+        savePendingJobs(failedStore)
+        setPendingJobs(failedStore)
+      }
+    },
+    [activeAccount],
+  )
+
+  /* ---------- 历史练习记录 ---------- */
+
+  const getQuizHistory = useCallback(
+    (subjectId?: SubjectId, direction?: EnglishDirection): QuizHistoryRecord[] => {
+      return (currentStudy().quizHistory ?? []).filter(
+        (record) =>
+          (!subjectId || record.subjectId === subjectId) &&
+          (!direction || (record.direction ?? undefined) === direction),
+      )
+    },
+    [currentStudy],
+  )
+
+  const addQuizHistory = useCallback(
+    (record: QuizHistoryRecord) => {
+      updateCurrentStudy((data) => {
+        const list = (data.quizHistory ?? []).filter((item) => item.id !== record.id)
+        return { ...data, quizHistory: [record, ...list].slice(0, 10) }
+      })
+    },
+    [updateCurrentStudy],
+  )
+
+  const deleteQuizHistory = useCallback(
+    (recordId: string) => {
       updateCurrentStudy((data) => ({
         ...data,
-        knowledgeByKey: { ...data.knowledgeByKey, [key]: nextNodes },
+        quizHistory: (data.quizHistory ?? []).filter((item) => item.id !== recordId),
       }))
-      return delta
     },
-    [currentStudy, updateCurrentStudy, activeAccount.isGuest],
+    [updateCurrentStudy],
   )
+
 
   /* ---------- 错题本 ---------- */
 
@@ -649,7 +1034,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       isApplyingCloudRef.current = true
       await restoreThumbnailsToMediaDb(accountId, snapshot.thumbnails)
       const nextStudy: AccountStudyData = {
-        ...snapshot.studyData,
+        ...normalizeEvidence(snapshot.studyData),
         updatedAt: snapshot.updatedAt,
       }
       setStudyStore((prev) => ({ ...prev, [accountId]: nextStudy }))
@@ -864,7 +1249,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await restoreThumbnailsToMediaDb(account.id, snapshot.thumbnails)
 
       const nextStudy: AccountStudyData = {
-        ...snapshot.studyData,
+        ...normalizeEvidence(snapshot.studyData),
         updatedAt: new Date().toISOString(),
       }
       setStudyStore((prev) => ({ ...prev, [account.id]: nextStudy }))
@@ -950,7 +1335,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      recordAttempt,
+      getAttempts,
       applyQuizOutcome,
+      quizDrafts,
+      diagnosticDrafts,
+      pendingJobs,
+      getQuizDraft,
+      saveQuizDraft: saveQuizDraftState,
+      clearQuizDraft,
+      getDiagnosticDraft,
+      saveDiagnosticDraft: saveDiagnosticDraftState,
+      clearDiagnosticDraft,
+      getPendingJob,
+      dismissPendingJob,
+      startAdaptiveQuiz,
+      startDiagnosticQuiz,
+      getQuizHistory,
+      addQuizHistory,
+      deleteQuizHistory,
+      quizFocusMode,
+      setQuizFocusMode,
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,
@@ -987,7 +1392,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      recordAttempt,
+      getAttempts,
       applyQuizOutcome,
+      quizDrafts,
+      diagnosticDrafts,
+      pendingJobs,
+      getQuizDraft,
+      saveQuizDraftState,
+      clearQuizDraft,
+      getDiagnosticDraft,
+      saveDiagnosticDraftState,
+      clearDiagnosticDraft,
+      getPendingJob,
+      dismissPendingJob,
+      startAdaptiveQuiz,
+      startDiagnosticQuiz,
+      getQuizHistory,
+      addQuizHistory,
+      deleteQuizHistory,
+      quizFocusMode,
+      setQuizFocusMode,
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,

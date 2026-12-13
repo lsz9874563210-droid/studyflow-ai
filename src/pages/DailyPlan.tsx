@@ -85,7 +85,7 @@ export function DailyPlan() {
   const currentChapterId = progress?.currentChapterId ?? latest?.survey.currentChapterId ?? null
   const currentChapter = chapters.find((chapter) => chapter.id === currentChapterId)
   const weakNodes = nodes
-    .filter((node) => node.isLearned && node.isWeak)
+    .filter((node) => node.isLearned && (node.masteryLevel ?? 'unassessed') === 'weak')
     .sort((a, b) => a.masteryScore - b.masteryScore)
   const unlearnedChapters = currentChapter
     ? chapters.filter((chapter) => chapter.order > currentChapter.order)
@@ -145,14 +145,11 @@ export function DailyPlan() {
     if (!plan) return
     toggleStudyTask(subject, effDirection, task.id)
     if ((task.type === 'review' || task.type === 'practice') && task.knowledgeId) {
-      if (task.completed) {
-        const delta = task.masteryDeltaApplied ?? 0
-        setNotice(delta > 0 ? `已取消打卡，关联知识点掌握度对称回退 ${delta} 分。` : '已取消打卡，掌握度未发生变化。')
-      } else {
-        const node = nodes.find((item) => item.id === task.knowledgeId)
-        const delta = node ? Math.max(0, Math.min(5, 95 - node.masteryScore)) : 0
-        setNotice(delta > 0 ? `已打卡，${task.knowledgeName ?? '关联知识点'}掌握度 +${delta} 分。` : '已打卡，关联知识点已记录学习状态。')
-      }
+      setNotice(
+        task.completed
+          ? '已取消打卡。掌握度只由作答证据决定，不会因打卡增减。'
+          : '已打卡，学习动作已记录。掌握度会随练习作答自动更新。',
+      )
     } else if (task.type === 'new_chapter') {
       setNotice(task.completed ? '已取消新课打卡，已激活的已学状态会保留。' : '新课打卡完成，相关知识点已标记为已学并同步到首页。')
     } else {
@@ -233,7 +230,7 @@ export function DailyPlan() {
           <SummaryItem
             icon={<BookOpen size={15} />}
             label="当前进度"
-            value={currentChapter ? `已学至：第 ${currentChapter.order} 章 ${currentChapter.title}` : '尚未摸底'}
+            value={currentChapter ? `已学至：第 ${currentChapter.order} 章 ${currentChapter.title}` : '尚未测水平'}
           />
           <SummaryItem icon={<AlertTriangle size={15} />} label="已识别薄弱点" value={`${weakNodes.length} 个`} />
           <SummaryItem icon={<Target size={15} />} label="剩余未学章节" value={`${unlearnedChapters.length} 章`} />
@@ -241,9 +238,9 @@ export function DailyPlan() {
 
         {!latest && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs text-text-muted">
-            <span>尚未完成摸底，可先一键生成入门排课，或去摸底以精准针对薄弱点排课。</span>
+            <span>尚未完成水平测评，可先一键生成入门课表，或先测测我的水平以精准针对薄弱点排课。</span>
             <Link to="/subject" className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
-              去摸底诊断 <ArrowRight size={12} />
+              去测测我的水平 <ArrowRight size={12} />
             </Link>
           </div>
         )}
@@ -297,7 +294,7 @@ export function DailyPlan() {
           <div className="flex items-center justify-between gap-4">
             <div>
               <h3 className="font-semibold text-text">定制排课参数</h3>
-              <p className="mt-1 text-xs text-text-muted">系统会结合当前画像，在修补薄弱点与推进新章节之间动态分配任务。</p>
+              <p className="mt-1 text-xs text-text-muted">系统会结合你的学习情况，在修补薄弱点与推进新章节之间动态分配任务。</p>
             </div>
             {!plan && (
               <img

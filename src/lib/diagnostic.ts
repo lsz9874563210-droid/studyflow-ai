@@ -1,10 +1,16 @@
 /**
- * 摸底诊断的纯前端确定性计算：自动批改 + 掌握度画像初始化 + 诊断报告生成。
+ * 摸底诊断的纯前端确定性计算：自动批改 + 证据驱动掌握度初始化 + 诊断报告生成。
  * 不依赖任何大模型请求，保证游客 / 无 Key 场景下闭环可用。
+ *
+ * V1.1 修正：
+ * - 彻底删除“已学但未被抽中按整体正确率估算 50~80 分”的假设，杜绝无证据的假分数；
+ * - 5 道摸底题提交后，仅为被抽中的知识点生成 AttemptRecord（source: diagnostic），
+ *   其余已学知识点保持“已学待测”（unassessed / 0 分 / 非薄弱）。
  */
 import { getChapters } from '@/data/curriculum'
 import { GOAL_LABELS } from '@/types/study'
 import type {
+  AttemptRecord,
   DiagnosticQuestion,
   DiagnosticReport,
   EnglishDirection,
@@ -13,6 +19,7 @@ import type {
   KnowledgeNode,
   SubjectId,
 } from '@/types/study'
+import { recomputeKnowledgeNodes } from '@/lib/mastery'
 
 /* ===================== 摸底出题参数（组件 → aiClient） ===================== */
 
@@ -31,20 +38,32 @@ export interface DiagnosticQuizParams {
   painPoint?: string
 }
 
-/* ===================== 工具 ===================== */
+/* ===================== 已学节点基线 ===================== */
 
-/** 由字符串生成稳定的伪随机整数（保证同一知识点得分在刷新后不变） */
-function hashInt(str: string): number {
-  let h = 2166136261
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return h >>> 0
-}
-
-function hashRange(seed: string, min: number, max: number): number {
-  return min + (hashInt(seed) % (max - min + 1))
+/**
+ * 依据已学进度构造该学科（子方向）完整节点基线：
+ * 当前章节及之前 isLearned = true，之后 isLearned = false，全部无证据（待测评）。
+ */
+export function buildLearnedBaseNodes(
+  subjectId: SubjectId,
+  direction: EnglishDirection | undefined,
+  currentChapterId: string | null,
+): KnowledgeNode[] {
+  const chapters = getChapters(subjectId, direction)
+  const current = chapters.find((chapter) => chapter.id === currentChapterId)
+  const learnedOrder = current ? current.order : 0
+  return chapters.flatMap((chapter) =>
+    chapter.knowledge.map((knowledge) => ({
+      ...knowledge,
+      isLearned: chapter.order <= learnedOrder,
+      masteryScore: 0,
+      isWeak: false,
+      masteryLevel: 'unassessed' as const,
+      evidenceCount: 0,
+      masteryBasis: chapter.order <= learnedOrder ? '尚无有效作答' : undefined,
+      reviewUrgency: 'normal' as const,
+    })),
+  )
 }
 
 /* ===================== 掌握度画像初始化 ===================== */
@@ -55,76 +74,37 @@ export interface BuildMasteryArgs {
   currentChapterId: string | null
   questions: DiagnosticQuestion[]
   now: string
+  diagnosticId: string
+}
+
+export interface MasteryBuildResult {
+  nodes: KnowledgeNode[]
+  attempts: AttemptRecord[]
 }
 
 /**
- * 依据已学进度与 5 题作答结果，生成该学科（子方向）完整的 KnowledgeNode[]：
- * - 未学章节：isLearned=false，mastery=0，isWeak=false；
- * - 已学章节：isLearned=true；
- *   - 被抽中且答对 → 82~90 分；
- *   - 被抽中且答错 → 35~45 分并标记薄弱；
- *   - 已学但未被抽中 → 按本次整体正确率估算 50~80 分，低于 60 标记薄弱；
- * - 所有已学节点记录 lastPracticedAt。
+ * 依据 5 题作答结果生成该学科（子方向）的 KnowledgeNode[] 与对应作答证据：
+ * - 仅被抽中考察的知识点生成 AttemptRecord（difficulty: intermediate, source: diagnostic）；
+ * - 其余已学知识点保持已学待测，绝不按整体正确率估算分数。
  */
-export function buildMasteryFromDiagnostic(args: BuildMasteryArgs): KnowledgeNode[] {
-  const { subjectId, direction, currentChapterId, questions, now } = args
-  const chapters = getChapters(subjectId, direction)
-  const current = chapters.find((c) => c.id === currentChapterId)
-  const learnedOrder = current ? current.order : 0
+export function buildMasteryFromDiagnostic(args: BuildMasteryArgs): MasteryBuildResult {
+  const { subjectId, direction, currentChapterId, questions, now, diagnosticId } = args
+  const baseNodes = buildLearnedBaseNodes(subjectId, direction, currentChapterId)
 
-  const total = questions.length
-  const correctCount = questions.filter((q) => q.correct).length
-  const accuracy = total > 0 ? correctCount / total : 0
+  const attempts: AttemptRecord[] = questions.map((question, index) => ({
+    attemptId: `diag_${diagnosticId}_${question.id || index}`,
+    subjectId,
+    direction,
+    knowledgeId: question.knowledgeId,
+    difficulty: 'intermediate',
+    correct: question.correct,
+    usedHint: false,
+    source: 'diagnostic',
+    createdAt: now,
+  }))
 
-  // 以知识 id 聚合作答结果
-  const correctByK = new Map<string, { correct: number; total: number }>()
-  for (const q of questions) {
-    const rec = correctByK.get(q.knowledgeId) ?? { correct: 0, total: 0 }
-    rec.total += 1
-    if (q.correct) rec.correct += 1
-    correctByK.set(q.knowledgeId, rec)
-  }
-
-  const nodes: KnowledgeNode[] = []
-  for (const chapter of chapters) {
-    const isLearned = chapter.order <= learnedOrder
-    for (const k of chapter.knowledge) {
-      if (!isLearned) {
-        nodes.push({
-          ...k,
-          isLearned: false,
-          masteryScore: 0,
-          isWeak: false,
-        })
-        continue
-      }
-      const rec = correctByK.get(k.id)
-      let score: number
-      let isWeak = false
-      if (rec && rec.total > 0) {
-        if (rec.correct === rec.total) {
-          // 被抽中且全部答对
-          score = hashRange(k.id, 82, 90)
-        } else {
-          // 被抽中但有答错
-          score = hashRange(k.id, 35, 45)
-          isWeak = true
-        }
-      } else {
-        // 已学但未被抽中：按整体正确率估算
-        score = 50 + Math.round(accuracy * 30) // 50 ~ 80
-        if (score < 60) isWeak = true
-      }
-      nodes.push({
-        ...k,
-        isLearned: true,
-        masteryScore: score,
-        isWeak,
-        lastPracticedAt: now,
-      })
-    }
-  }
-  return nodes
+  const nodes = recomputeKnowledgeNodes(baseNodes, attempts, { now: new Date(now) })
+  return { nodes, attempts }
 }
 
 /* ===================== 诊断报告生成 ===================== */
@@ -135,30 +115,53 @@ export interface BuildReportArgs {
   goal: GoalLevel
 }
 
-function summarize(score: number, weakCount: number, goal: GoalLevel): string {
+function summarize(
+  score: number,
+  sampledCount: number,
+  weakCount: number,
+  pendingCount: number,
+  goal: GoalLevel,
+): string {
   const goalText = GOAL_LABELS[goal]
-  const level =
-    score >= 85 ? '扎实' : score >= 70 ? '良好' : score >= 60 ? '及格' : '薄弱'
+  const level = score >= 85 ? '扎实' : score >= 70 ? '良好' : score >= 60 ? '及格' : '偏弱'
   const weakText =
     weakCount > 0
-      ? `识别出 ${weakCount} 个薄弱知识点，建议优先安排复盘。`
-      : '暂未发现明显薄弱点，继续保持。'
-  return `本次定向摸底得分 ${score} 分，已学范围掌握程度${level}。${weakText}当前目标为“${goalText}”，已为你生成专属知识点掌握度画像，可据此制定每日课表。`
+      ? `其中 ${weakCount} 个知识点需要加强，建议优先安排复盘。`
+      : '抽测范围内暂未出现需要加强的知识点。'
+  const pendingText =
+    pendingCount > 0
+      ? `另有 ${pendingCount} 个已学知识点本次未被抽测，状态为“已学待测”，做完练习后会逐步形成结论。`
+      : '本次抽测已覆盖全部已学知识点。'
+  return `本次测测水平共抽测 ${sampledCount} 个知识点，答题正确率 ${score}%，表现为${level}。${weakText}${pendingText}当前目标为“${goalText}”，可据此制定专属每日课表。`
 }
 
-/** 生成诊断报告：整体得分、各知识点得分、薄弱点列表与文字评估 */
+/** 生成诊断报告：整体答题正确率、抽测知识点得分、薄弱点列表与文字评估 */
 export function buildDiagnosticReport(args: BuildReportArgs): DiagnosticReport {
   const { questions, nodes, goal } = args
   const total = questions.length
-  const correctCount = questions.filter((q) => q.correct).length
+  const correctCount = questions.filter((question) => question.correct).length
   const overallScore = total > 0 ? Math.round((correctCount / total) * 100) : 0
 
-  const learnedNodes = nodes.filter((n) => n.isLearned)
-  const knowledgeScores: Record<string, number> = {}
-  for (const n of learnedNodes) knowledgeScores[n.id] = n.masteryScore
-  const weakKnowledgeIds = learnedNodes.filter((n) => n.isWeak).map((n) => n.id)
+  const learnedNodes = nodes.filter((node) => node.isLearned)
+  const sampledIds = new Set(questions.map((question) => question.knowledgeId))
+  const sampledNodes = learnedNodes.filter(
+    (node) => sampledIds.has(node.id) && (node.evidenceCount ?? 0) > 0,
+  )
 
-  const summary = summarize(overallScore, weakKnowledgeIds.length, goal)
+  const knowledgeScores: Record<string, number> = {}
+  for (const node of sampledNodes) knowledgeScores[node.id] = node.masteryScore
+  const weakKnowledgeIds = sampledNodes
+    .filter((node) => (node.masteryLevel ?? 'unassessed') === 'weak')
+    .map((node) => node.id)
+  const pendingCount = learnedNodes.length - sampledNodes.length
+
+  const summary = summarize(
+    overallScore,
+    sampledNodes.length,
+    weakKnowledgeIds.length,
+    pendingCount,
+    goal,
+  )
 
   return {
     overallScore,

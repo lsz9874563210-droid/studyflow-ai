@@ -7,13 +7,17 @@
  */
 import { getMediaImage, saveMediaImage } from '@/lib/mediaDb'
 import { compressDataUrlThumbnail } from '@/lib/imageUtils'
+import { recomputeKnowledgeNodes } from '@/lib/mastery'
 import { GRADE_LABELS } from '@/types/study'
 import type {
   AccountProfile,
   AccountStudyData,
   AIConfig,
+  AttemptRecord,
+  EnglishDirection,
   GradeLevel,
   MistakeRecord,
+  SubjectId,
 } from '@/types/study'
 
 export const SNAPSHOT_SCHEMA_VERSION = 1
@@ -127,6 +131,8 @@ export async function buildSanitizedSnapshot(
       diagnostics: studyData.diagnostics ?? [],
       mistakes,
       lectureNotes: studyData.lectureNotes ?? [],
+      attempts: studyData.attempts ?? [],
+      quizHistory: studyData.quizHistory ?? [],
       updatedAt,
     },
     thumbnails,
@@ -218,10 +224,47 @@ export function validateSnapshot(raw: unknown): StudyArchiveSnapshot {
       lectureNotes: Array.isArray(studyRaw.lectureNotes)
         ? (studyRaw.lectureNotes as AccountStudyData['lectureNotes'])
         : [],
+      attempts: Array.isArray(studyRaw.attempts)
+        ? (studyRaw.attempts as AccountStudyData['attempts'])
+        : [],
+      quizHistory: Array.isArray(studyRaw.quizHistory)
+        ? (studyRaw.quizHistory as AccountStudyData['quizHistory'])
+        : [],
       updatedAt: normalizeIso(studyRaw.updatedAt ?? updatedAt),
     },
     thumbnails,
   }
+}
+
+/** 按 attemptId 幂等去重，保证云端 / 导入快照绝不会重复计分 */
+export function dedupeAttempts(attempts: AttemptRecord[] | undefined): AttemptRecord[] {
+  const map = new Map<string, AttemptRecord>()
+  for (const attempt of attempts ?? []) {
+    if (!attempt?.attemptId) continue
+    if (!map.has(attempt.attemptId)) map.set(attempt.attemptId, attempt)
+  }
+  return Array.from(map.values())
+}
+
+/**
+ * 应用云端 / 导入档案前统一规范化学习数据：
+ * attempts 去重后重新派生 knowledgeByKey，保证跨端掌握度一致。
+ */
+export function normalizeEvidence(data: AccountStudyData): AccountStudyData {
+  const attempts = dedupeAttempts(data.attempts)
+  const knowledgeByKey: AccountStudyData['knowledgeByKey'] = {}
+  for (const [key, nodes] of Object.entries(data.knowledgeByKey ?? {})) {
+    const [subjectPart, directionPart] = key.split(':')
+    const subjectId = subjectPart as SubjectId
+    const direction = (directionPart || undefined) as EnglishDirection | undefined
+    const scoped = attempts.filter(
+      (attempt) =>
+        attempt.subjectId === subjectId &&
+        (attempt.direction ?? undefined) === (direction ?? undefined),
+    )
+    knowledgeByKey[key] = recomputeKnowledgeNodes(nodes, scoped)
+  }
+  return { ...data, attempts, knowledgeByKey }
 }
 
 /**

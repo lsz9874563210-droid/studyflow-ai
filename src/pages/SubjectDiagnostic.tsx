@@ -22,26 +22,27 @@ import {
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { MathText } from '@/components/Math'
 import { useApp } from '@/store/appContext'
-import { generateDiagnosticQuiz } from '@/services/aiClient'
 import {
   buildDiagnosticReport,
   buildMasteryFromDiagnostic,
   gradeQuestion,
   type DiagnosticQuizParams,
 } from '@/lib/diagnostic'
+import { computeOverallMastery, filterWeakNodes } from '@/lib/mastery'
 import { genId } from '@/data/defaults'
+import type { ActiveDiagnosticDraft } from '@/lib/storage'
 import {
   ENGLISH_DIRECTION_LABELS,
-  GRADE_LABELS,
   GOAL_LABELS,
+  GRADE_LABELS,
   SUBJECT_LABELS,
 } from '@/types/study'
 import type {
-  DiagnosticQuestion,
   DiagnosticResult,
   EnglishDirection,
   GoalLevel,
   GradeLevel,
+  KnowledgeNode,
   SubjectId,
 } from '@/types/study'
 
@@ -49,7 +50,7 @@ const STEPS = [
   { n: 1, label: '选择学科' },
   { n: 2, label: '年级调研' },
   { n: 3, label: '勾选进度' },
-  { n: 4, label: '摸底报告' },
+  { n: 4, label: '测评报告' },
 ] as const
 
 const GRADE_GROUPS: { label: string; options: GradeLevel[] }[] = [
@@ -74,62 +75,142 @@ export function SubjectDiagnostic() {
     saveProgress,
     getLatestDiagnostic,
     saveDiagnosticResult,
+    diagnosticDrafts,
+    getDiagnosticDraft,
+    saveDiagnosticDraft,
+    clearDiagnosticDraft,
+    getPendingJob,
+    dismissPendingJob,
+    startDiagnosticQuiz,
   } = useApp()
   const navigate = useNavigate()
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
-  const [subjectId, setSubjectId] = useState<SubjectId>('advanced_math')
-  const [direction, setDirection] = useState<EnglishDirection>('cet4')
+  const latestDraft = useMemo(() => {
+    return (
+      Object.values(diagnosticDrafts)
+        .filter((item) => item.accountId === activeAccount.id)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null
+    )
+  }, [diagnosticDrafts, activeAccount.id])
 
-  const [surveyGrade, setSurveyGrade] = useState<GradeLevel>(activeAccount.grade)
-  const [goal, setGoal] = useState<GoalLevel>('proficient')
-  const [dailyMinutes, setDailyMinutes] = useState<number>(60)
-  const [painPoint, setPainPoint] = useState('')
-
-  const [currentChapterId, setCurrentChapterId] = useState<string | null>(
-    () => getProgress('advanced_math')?.currentChapterId ?? null,
+  const [subjectId, setSubjectId] = useState<SubjectId>(
+    () => latestDraft?.subjectId ?? 'advanced_math',
   )
-
-  const [quiz, setQuiz] = useState<DiagnosticQuestion[] | null>(null)
-  const [quizSource, setQuizSource] = useState<'deepseek' | 'public' | 'demo' | null>(null)
-  const [quizFallbackReason, setQuizFallbackReason] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [direction, setDirection] = useState<EnglishDirection>(
+    () => latestDraft?.direction ?? 'cet4',
+  )
   const [result, setResult] = useState<DiagnosticResult | null>(null)
-  const [showReport, setShowReport] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [confirmRestart, setConfirmRestart] = useState(false)
 
   /** 英语学科才使用子方向，其他学科统一为 undefined */
   const effDirection = subjectId === 'english' ? direction : undefined
 
+  const savedDraft = getDiagnosticDraft(subjectId, effDirection)
+  const pendingJob = getPendingJob('diagnostic', subjectId, effDirection)
+  const loading = pendingJob?.status === 'running'
+
   const chapters = useMemo(() => getChapters(subjectId, effDirection), [subjectId, effDirection])
+  const latest = getLatestDiagnostic(subjectId, effDirection)
+
+  const draft: ActiveDiagnosticDraft = savedDraft ?? {
+    accountId: activeAccount.id,
+    subjectId,
+    direction: effDirection,
+    step: 1,
+    survey: {
+      grade: activeAccount.grade,
+      goal: 'proficient',
+      dailyMinutes: 60,
+      painPoint: '',
+    },
+    currentChapterId: getProgress(subjectId, effDirection)?.currentChapterId ?? null,
+    questions: null,
+    source: null,
+    fallbackReason: null,
+    updatedAt: new Date().toISOString(),
+  }
+
+  const step = draft.step
+  const quiz = draft.questions
+  const reportResult = result ?? draft.result ?? null
+  const currentChapterId = draft.currentChapterId
   const currentChapter = useMemo(
-    () => chapters.find((c) => c.id === currentChapterId) ?? null,
+    () => chapters.find((chapter) => chapter.id === currentChapterId) ?? null,
     [chapters, currentChapterId],
   )
   const learnedChapters = useMemo(
-    () => (currentChapter ? chapters.filter((c) => c.order <= currentChapter.order) : []),
+    () => (currentChapter ? chapters.filter((chapter) => chapter.order <= currentChapter.order) : []),
     [chapters, currentChapter],
   )
-  const learnedCount = learnedChapters.reduce((s, c) => s + c.knowledge.length, 0)
-  const unlearnedCount = chapters.reduce((s, c) => s + c.knowledge.length, 0) - learnedCount
+  const learnedCount = learnedChapters.reduce((sum, chapter) => sum + chapter.knowledge.length, 0)
+  const unlearnedCount =
+    chapters.reduce((sum, chapter) => sum + chapter.knowledge.length, 0) - learnedCount
 
-  const latest = getLatestDiagnostic(subjectId, effDirection)
+  function persist(patch: Partial<ActiveDiagnosticDraft>) {
+    saveDiagnosticDraft({ ...draft, ...patch, updatedAt: new Date().toISOString() })
+  }
+
+  function setStep(next: 1 | 2 | 3 | 4) {
+    persist({ step: next })
+  }
 
   /** 切换学科时回填该学科已保存的进度；英语学科沿用当前子方向 */
   function selectSubject(id: SubjectId) {
     const dir = id === 'english' ? direction : undefined
     setSubjectId(id)
-    setCurrentChapterId(getProgress(id, dir)?.currentChapterId ?? null)
+    setResult(null)
+    setLoadError(null)
+    const progress = getProgress(id, dir)
+    if (progress?.currentChapterId && !getDiagnosticDraft(id, dir)) {
+      saveDiagnosticDraft({
+        accountId: activeAccount.id,
+        subjectId: id,
+        direction: dir,
+        step: 1,
+        survey: {
+          grade: activeAccount.grade,
+          goal: 'proficient',
+          dailyMinutes: 60,
+          painPoint: '',
+        },
+        currentChapterId: progress.currentChapterId,
+        questions: null,
+        source: null,
+        fallbackReason: null,
+        updatedAt: new Date().toISOString(),
+      })
+    }
   }
 
-  /** 切换英语子方向时回填对应子方向已保存的进度 */
-  function selectDirection(d: EnglishDirection) {
-    setDirection(d)
-    setCurrentChapterId(getProgress('english', d)?.currentChapterId ?? null)
+  function selectDirection(next: EnglishDirection) {
+    setDirection(next)
+    setResult(null)
+    setLoadError(null)
+    const progress = getProgress('english', next)
+    if (progress?.currentChapterId && !getDiagnosticDraft('english', next)) {
+      saveDiagnosticDraft({
+        accountId: activeAccount.id,
+        subjectId: 'english',
+        direction: next,
+        step: 1,
+        survey: {
+          grade: activeAccount.grade,
+          goal: 'proficient',
+          dailyMinutes: 60,
+          painPoint: '',
+        },
+        currentChapterId: progress.currentChapterId,
+        questions: null,
+        source: null,
+        fallbackReason: null,
+        updatedAt: new Date().toISOString(),
+      })
+    }
   }
 
   function selectChapter(chapterId: string) {
-    setCurrentChapterId(chapterId)
+    persist({ currentChapterId: chapterId })
     saveProgress({
       subjectId,
       direction: effDirection,
@@ -140,20 +221,15 @@ export function SubjectDiagnostic() {
   }
 
   /** 个人账号同步账号资料；游客仅在本次调研中修改年级 */
-  function handleGradeChange(g: GradeLevel) {
-    setSurveyGrade(g)
-    if (!activeAccount.isGuest) updateActiveAccount({ grade: g })
+  function handleGradeChange(grade: GradeLevel) {
+    persist({ survey: { ...draft.survey, grade } })
+    if (!activeAccount.isGuest) updateActiveAccount({ grade })
   }
 
   async function startQuiz() {
     if (!currentChapter) return
-    setLoading(true)
     setLoadError(null)
-    setQuizFallbackReason(null)
-    setShowReport(false)
     setResult(null)
-    setQuiz(null)
-    // 先落盘进度
     saveProgress({
       subjectId,
       direction: effDirection,
@@ -163,96 +239,116 @@ export function SubjectDiagnostic() {
     })
 
     const params: DiagnosticQuizParams = {
-      grade: surveyGrade,
-      gradeLabel: GRADE_LABELS[surveyGrade],
+      grade: draft.survey.grade,
+      gradeLabel: GRADE_LABELS[draft.survey.grade],
       subjectId,
       subjectLabel: SUBJECT_LABELS[subjectId],
       direction: effDirection,
       directionLabel: effDirection ? ENGLISH_DIRECTION_LABELS[effDirection] : undefined,
       currentChapterTitle: currentChapter.title,
-      learnedChapters: learnedChapters.map((c) => ({ id: c.id, order: c.order, title: c.title })),
-      learnedKnowledge: learnedChapters.flatMap((c) =>
-        c.knowledge.map((k) => ({ id: k.id, name: k.name, chapterTitle: c.title })),
+      learnedChapters: learnedChapters.map((chapter) => ({
+        id: chapter.id,
+        order: chapter.order,
+        title: chapter.title,
+      })),
+      learnedKnowledge: learnedChapters.flatMap((chapter) =>
+        chapter.knowledge.map((knowledge) => ({
+          id: knowledge.id,
+          name: knowledge.name,
+          chapterTitle: chapter.title,
+        })),
       ),
-      goal,
-      goalLabel: GOAL_LABELS[goal],
-      painPoint: painPoint.trim() || undefined,
+      goal: draft.survey.goal,
+      goalLabel: GOAL_LABELS[draft.survey.goal],
+      painPoint: draft.survey.painPoint.trim() || undefined,
     }
 
-    try {
-      const { questions, source, fallbackReason } = await generateDiagnosticQuiz(
-        params,
-        activeAccount.aiConfig.deepseek,
-      )
-      setQuiz(questions)
-      setQuizSource(source)
-      setQuizFallbackReason(fallbackReason ?? null)
-      setStep(4)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '出题失败，请重试。')
-    } finally {
-      setLoading(false)
-    }
+    persist({ step: 3, currentChapterId: currentChapter.id, questions: null, result: undefined })
+    await startDiagnosticQuiz({
+      params,
+      currentChapterId: currentChapter.id,
+      survey: { ...draft.survey },
+    })
   }
 
-  function selectOption(qid: string, idx: number) {
-    setQuiz((prev) =>
-      prev
-        ? prev.map((q) => (q.id === qid ? { ...q, answer: String(idx) } : q))
-        : prev,
-    )
+  function selectOption(questionId: string, optionIndex: number) {
+    if (!quiz) return
+    persist({
+      questions: quiz.map((question) =>
+        question.id === questionId ? { ...question, answer: String(optionIndex) } : question,
+      ),
+    })
   }
 
   function submitQuiz() {
     if (!quiz) return
     const now = new Date().toISOString()
-    const graded = quiz.map((q) => ({ ...q, correct: gradeQuestion(q) }))
-    const nodes = buildMasteryFromDiagnostic({
+    const diagnosticId = genId('diag')
+    const graded = quiz.map((question) => ({ ...question, correct: gradeQuestion(question) }))
+    const { nodes, attempts } = buildMasteryFromDiagnostic({
       subjectId,
       direction: effDirection,
       currentChapterId,
       questions: graded,
       now,
+      diagnosticId,
     })
-    const report = buildDiagnosticReport({ questions: graded, nodes, goal })
+    const report = buildDiagnosticReport({ questions: graded, nodes, goal: draft.survey.goal })
     const newResult: DiagnosticResult = {
-      id: genId('diag'),
+      id: diagnosticId,
       accountId: activeAccount.id,
       survey: {
-        grade: surveyGrade,
+        grade: draft.survey.grade,
         subjectId,
         direction: effDirection,
         currentChapterId,
-        goal,
-        dailyMinutes,
-        painPoint: painPoint.trim() || undefined,
+        goal: draft.survey.goal,
+        dailyMinutes: draft.survey.dailyMinutes,
+        painPoint: draft.survey.painPoint.trim() || undefined,
       },
       questions: graded,
       report,
       createdAt: now,
     }
-    saveDiagnosticResult(newResult, nodes)
-    setResult(newResult)
-    setShowReport(true)
+    saveDiagnosticResult(newResult, nodes, attempts)
+    // 报告保留在草稿中：刷新后仍可查看，且不会重复提交重复计分
+    persist({ questions: graded, result: newResult, step: 4 })
   }
 
   function viewLastReport() {
     if (!latest) return
-    setQuiz(latest.questions)
     setResult(latest)
-    setShowReport(true)
     setStep(4)
   }
 
-  function restart() {
-    setQuiz(null)
-    setResult(null)
-    setShowReport(false)
-    setQuizSource(null)
-    setStep(3)
+  function requestRestart() {
+    if (quiz && quiz.some((question) => question.answer === '')) {
+      setConfirmRestart(true)
+      return
+    }
+    doRestart()
   }
 
-  const answeredCount = quiz ? quiz.filter((q) => q.answer !== '').length : 0
+  function doRestart() {
+    clearDiagnosticDraft(subjectId, effDirection)
+    setResult(null)
+    setLoadError(null)
+    setConfirmRestart(false)
+    saveDiagnosticDraft({
+      accountId: activeAccount.id,
+      subjectId,
+      direction: effDirection,
+      step: 3,
+      survey: draft.survey,
+      currentChapterId,
+      questions: null,
+      source: null,
+      fallbackReason: null,
+      updatedAt: new Date().toISOString(),
+    })
+  }
+
+  const answeredCount = quiz ? quiz.filter((question) => question.answer !== '').length : 0
   const canSubmit = quiz !== null && answeredCount === quiz.length
 
   return (
@@ -260,15 +356,15 @@ export function SubjectDiagnostic() {
       {/* 4 步进度条 */}
       <div className="card">
         <div className="flex items-center justify-between gap-1">
-          {STEPS.map((s, i) => {
-            const done = step > s.n
-            const active = step === s.n
+          {STEPS.map((item, index) => {
+            const done = step > item.n
+            const active = step === item.n
             return (
-              <div key={s.n} className="flex flex-1 items-center">
+              <div key={item.n} className="flex flex-1 items-center">
                 <button
                   type="button"
-                  onClick={() => !showReport && setStep(s.n)}
-                  disabled={showReport}
+                  onClick={() => !reportResult && setStep(item.n)}
+                  disabled={Boolean(reportResult)}
                   className="flex items-center gap-2 disabled:cursor-default"
                 >
                   <span
@@ -280,17 +376,17 @@ export function SubjectDiagnostic() {
                           : 'bg-surface-2 text-text-subtle'
                     }`}
                   >
-                    {done ? <Check size={14} /> : s.n}
+                    {done ? <Check size={14} /> : item.n}
                   </span>
                   <span
                     className={`hidden text-sm sm:inline ${
                       active ? 'font-medium text-text' : done ? 'text-text-muted' : 'text-text-subtle'
                     }`}
                   >
-                    {s.label}
+                    {item.label}
                   </span>
                 </button>
-                {i < STEPS.length - 1 && (
+                {index < STEPS.length - 1 && (
                   <ChevronRight size={14} className="mx-1 shrink-0 text-text-subtle" />
                 )}
               </div>
@@ -299,14 +395,14 @@ export function SubjectDiagnostic() {
         </div>
       </div>
 
-      {/* 上次摸底入口 */}
-      {latest && !showReport && (
+      {/* 上次测评入口 */}
+      {latest && !reportResult && (
         <div className="card flex flex-wrap items-center justify-between gap-3 border-accent/40 bg-accent-soft/40">
           <div className="flex items-center gap-2 text-sm text-text">
             <Sparkles size={16} className="text-accent" />
             <span>
-              当前学科已有摸底记录（{new Date(latest.createdAt).toLocaleDateString('zh-CN')}，得分{' '}
-              <span className="font-semibold">{latest.report.overallScore}</span> 分）
+              当前学科已有测评记录（{new Date(latest.createdAt).toLocaleDateString('zh-CN')}，答题正确率{' '}
+              <span className="font-semibold">{latest.report.overallScore}</span>%）
             </span>
           </div>
           <div className="flex gap-2">
@@ -314,7 +410,7 @@ export function SubjectDiagnostic() {
               查看上次报告
             </button>
             <button type="button" className="btn-ghost text-xs" onClick={() => setStep(3)}>
-              重新调整进度并摸底
+              重新调整进度并测水平
             </button>
           </div>
         </div>
@@ -324,18 +420,20 @@ export function SubjectDiagnostic() {
       {step === 1 && (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            {CURRICULUM_LIST.map((s) => (
+            {CURRICULUM_LIST.map((item) => (
               <button
-                key={s.id}
+                key={item.id}
                 type="button"
-                onClick={() => selectSubject(s.id)}
+                onClick={() => selectSubject(item.id)}
                 className={`card overflow-hidden text-left transition-colors ${
-                  subjectId === s.id ? 'border-accent ring-2 ring-accent-ring' : 'hover:border-border-strong'
+                  subjectId === item.id
+                    ? 'border-accent ring-2 ring-accent-ring'
+                    : 'hover:border-border-strong'
                 }`}
               >
                 <div className="-mx-5 -mt-5 mb-3 aspect-video w-[calc(100%+2.5rem)] overflow-hidden rounded-t-[inherit]">
                   <img
-                    src={SUBJECT_COVERS[s.id]}
+                    src={SUBJECT_COVERS[item.id]}
                     alt=""
                     aria-hidden="true"
                     className="h-full w-full object-cover"
@@ -343,13 +441,14 @@ export function SubjectDiagnostic() {
                 </div>
                 <div className="flex items-center gap-2 text-text">
                   <BookOpen size={16} className="text-accent" />
-                  <span className="font-medium">{s.name}</span>
+                  <span className="font-medium">{item.name}</span>
+                  {subjectId === item.id && <CheckCircle2 size={16} className="ml-auto text-accent" />}
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-text-muted">{s.description}</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-text-muted">{item.description}</p>
                 <div className="mt-2 text-xs text-text-subtle">
-                  {s.directions
-                    ? `${s.directions.length} 个子方向 · 共 ${s.chapters.length} 个章节组`
-                    : `${s.chapters.length} 个章节`}
+                  {item.directions
+                    ? `${item.directions.length} 个子方向 · 共 ${item.chapters.length} 个章节组`
+                    : `${item.chapters.length} 个章节`}
                 </div>
               </button>
             ))}
@@ -359,18 +458,19 @@ export function SubjectDiagnostic() {
             <div className="card">
               <h3 className="font-semibold text-text">选择英语子方向</h3>
               <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                {(['cet4', 'cet6', 'ielts'] as EnglishDirection[]).map((d) => (
+                {(['cet4', 'cet6', 'ielts'] as EnglishDirection[]).map((item) => (
                   <button
-                    key={d}
+                    key={item}
                     type="button"
-                    onClick={() => selectDirection(d)}
-                    className={`rounded-md border px-4 py-3 text-left text-sm transition-colors ${
-                      direction === d
-                        ? 'border-accent bg-accent-soft text-accent'
+                    onClick={() => selectDirection(item)}
+                    className={`inline-flex items-center gap-2 rounded-md border-[1.5px] px-4 py-3 text-left text-sm transition-colors ${
+                      direction === item
+                        ? 'border-accent bg-accent-soft text-accent ring-2 ring-accent-ring'
                         : 'border-border bg-white text-text hover:bg-surface-2'
                     }`}
                   >
-                    {ENGLISH_DIRECTION_LABELS[d]}
+                    {direction === item && <Check size={14} />}
+                    {ENGLISH_DIRECTION_LABELS[item]}
                   </button>
                 ))}
               </div>
@@ -394,21 +494,23 @@ export function SubjectDiagnostic() {
             </label>
             <select
               className="input max-w-xs"
-              value={surveyGrade}
-              onChange={(e) => handleGradeChange(e.target.value as GradeLevel)}
+              value={draft.survey.grade}
+              onChange={(event) => handleGradeChange(event.target.value as GradeLevel)}
             >
-              {GRADE_GROUPS.map((g) => (
-                <optgroup key={g.label} label={g.label}>
-                  {g.options.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {GRADE_LABELS[opt]}
+              {GRADE_GROUPS.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((option) => (
+                    <option key={option} value={option}>
+                      {GRADE_LABELS[option]}
                     </option>
                   ))}
                 </optgroup>
               ))}
             </select>
             {activeAccount.isGuest && (
-              <p className="mt-1 text-xs text-text-subtle">游客模式可自由切换本/研年级，本次选择会用于定向出题与诊断报告。</p>
+              <p className="mt-1 text-xs text-text-subtle">
+                游客模式可自由切换本/研年级，本次选择会用于定向出题与测评报告。
+              </p>
             )}
           </div>
 
@@ -417,18 +519,19 @@ export function SubjectDiagnostic() {
               <Target size={14} className="mr-1 inline align-text-bottom" /> 目标程度
             </label>
             <div className="flex flex-wrap gap-2">
-              {(['pass', 'proficient', 'master'] as GoalLevel[]).map((g) => (
+              {(['pass', 'proficient', 'master'] as GoalLevel[]).map((goal) => (
                 <button
-                  key={g}
+                  key={goal}
                   type="button"
-                  onClick={() => setGoal(g)}
-                  className={`rounded-full border px-4 py-1.5 text-sm transition-colors ${
-                    goal === g
+                  onClick={() => persist({ survey: { ...draft.survey, goal } })}
+                  className={`inline-flex items-center gap-1 rounded-full border px-4 py-1.5 text-sm transition-colors ${
+                    draft.survey.goal === goal
                       ? 'border-accent bg-accent-soft text-accent'
                       : 'border-border bg-white text-text-muted hover:bg-surface-2'
                   }`}
                 >
-                  {GOAL_LABELS[g]}
+                  {draft.survey.goal === goal && <Check size={13} />}
+                  {GOAL_LABELS[goal]}
                 </button>
               ))}
             </div>
@@ -439,18 +542,18 @@ export function SubjectDiagnostic() {
               <Clock size={14} className="mr-1 inline align-text-bottom" /> 每日可用时长（分钟）
             </label>
             <div className="flex flex-wrap items-center gap-2">
-              {MINUTE_OPTIONS.map((m) => (
+              {MINUTE_OPTIONS.map((minutes) => (
                 <button
-                  key={m}
+                  key={minutes}
                   type="button"
-                  onClick={() => setDailyMinutes(m)}
+                  onClick={() => persist({ survey: { ...draft.survey, dailyMinutes: minutes } })}
                   className={`rounded-full border px-3.5 py-1 text-sm transition-colors ${
-                    dailyMinutes === m
+                    draft.survey.dailyMinutes === minutes
                       ? 'border-accent bg-accent-soft text-accent'
                       : 'border-border bg-white text-text-muted hover:bg-surface-2'
                   }`}
                 >
-                  {m} 分钟
+                  {minutes} 分钟
                 </button>
               ))}
               <input
@@ -458,8 +561,15 @@ export function SubjectDiagnostic() {
                 min={10}
                 max={600}
                 className="input w-24"
-                value={dailyMinutes}
-                onChange={(e) => setDailyMinutes(Math.max(10, Number(e.target.value) || 0))}
+                value={draft.survey.dailyMinutes}
+                onChange={(event) =>
+                  persist({
+                    survey: {
+                      ...draft.survey,
+                      dailyMinutes: Math.max(10, Number(event.target.value) || 0),
+                    },
+                  })
+                }
               />
             </div>
           </div>
@@ -469,8 +579,10 @@ export function SubjectDiagnostic() {
             <textarea
               className="input min-h-[72px] resize-y"
               placeholder="例如：换元积分总是找不到凑微分方向，完形填空易错近义词辨析……"
-              value={painPoint}
-              onChange={(e) => setPainPoint(e.target.value)}
+              value={draft.survey.painPoint}
+              onChange={(event) =>
+                persist({ survey: { ...draft.survey, painPoint: event.target.value } })
+              }
             />
           </div>
 
@@ -489,14 +601,12 @@ export function SubjectDiagnostic() {
       {step === 3 && (
         <div className="space-y-4">
           <div className="card">
-            <h3 className="font-semibold text-text">
-              在总大纲中勾选“当前学到了哪一部分”
-            </h3>
+            <h3 className="font-semibold text-text">在总大纲中勾选“当前学到了哪一部分”</h3>
             <p className="mt-1 text-xs text-text-muted">
-              点击章节作为已学进度终点：该章及之前标记为已学并纳入摸底范围，之后章节留待排课顺延。摸底题严格不会超纲。
+              点击章节作为已学进度终点：该章及之前标记为已学并纳入出题范围，之后章节留待排课顺延。测评题严格不会超纲。
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-              <span className="chip bg-success-soft text-success">已学 · 纳入摸底范围</span>
+              <span className="chip bg-success-soft text-success">已学 · 纳入测评范围</span>
               <span className="chip bg-surface-2 text-text-subtle">未学 · 留待排课顺延</span>
             </div>
           </div>
@@ -506,9 +616,12 @@ export function SubjectDiagnostic() {
               <span className="text-sm text-text-muted">
                 {currentChapter ? (
                   <>
-                    已选进度：截至第 <span className="font-semibold text-text">{currentChapter.order}</span> 章“{currentChapter.title}” · 共{' '}
+                    已选进度：截至第{' '}
+                    <span className="font-semibold text-text">{currentChapter.order}</span> 章“
+                    {currentChapter.title}” · 共{' '}
                     <span className="font-medium text-success">{learnedCount}</span> 个已学知识点 /{' '}
-                    <span className="font-medium text-text-subtle">{unlearnedCount}</span> 个未学知识点
+                    <span className="font-medium text-text-subtle">{unlearnedCount}</span>{' '}
+                    个未学知识点
                   </>
                 ) : (
                   '请选择当前已学到的章节'
@@ -518,61 +631,70 @@ export function SubjectDiagnostic() {
                 type="button"
                 className="btn-primary text-xs"
                 disabled={!currentChapter || loading}
-                onClick={startQuiz}
+                onClick={() => void startQuiz()}
               >
                 {loading ? (
                   <>
-                    <Loader2 size={14} className="animate-spin" /> 正在生成 5 道摸底题…
+                    <Loader2 size={14} className="animate-spin" /> 正在生成 5 道测评题…
                   </>
                 ) : (
                   <>
-                    开始定向摸底（5 题） <ArrowRight size={13} />
+                    开始测测我的水平（5 题） <ArrowRight size={13} />
                   </>
                 )}
               </button>
             </div>
 
             <ul className="divide-y divide-border">
-              {chapters.map((c) => {
-                const isLearned = currentChapter ? c.order <= currentChapter.order : false
-                const isCurrent = c.id === currentChapterId
+              {chapters.map((chapter) => {
+                const isLearned = currentChapter ? chapter.order <= currentChapter.order : false
+                const isCurrent = chapter.id === currentChapterId
                 return (
-                  <li key={c.id}>
+                  <li key={chapter.id}>
                     <button
                       type="button"
-                      onClick={() => selectChapter(c.id)}
-                      className={`flex w-full items-start justify-between gap-3 rounded-md px-2 py-2.5 text-left transition-colors hover:bg-surface-2 ${
-                        isCurrent ? 'bg-accent-soft/60 ring-1 ring-accent-ring' : ''
+                      onClick={() => selectChapter(chapter.id)}
+                      className={`flex w-full items-start justify-between gap-3 rounded-md border-[1.5px] px-2 py-2.5 text-left transition-colors hover:bg-surface-2 ${
+                        isCurrent
+                          ? 'border-accent bg-accent-soft/60 ring-2 ring-accent-ring'
+                          : 'border-transparent'
                       }`}
                     >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-medium text-text-subtle">第 {c.order} 章</span>
-                          <span className="text-sm font-medium text-text">{c.title}</span>
+                          <span className="text-xs font-medium text-text-subtle">
+                            第 {chapter.order} 章
+                          </span>
+                          <span className="text-sm font-medium text-text">{chapter.title}</span>
                           <span
                             className={`chip ${
-                              isLearned ? 'bg-success-soft text-success' : 'bg-surface-2 text-text-subtle'
+                              isLearned
+                                ? 'bg-success-soft text-success'
+                                : 'bg-surface-2 text-text-subtle'
                             }`}
                           >
                             {isLearned ? '已学' : '未学'}
                           </span>
+                          {isCurrent && <CheckCircle2 size={15} className="text-accent" />}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {c.knowledge.map((k) => (
+                          {chapter.knowledge.map((knowledge) => (
                             <span
-                              key={k.id}
+                              key={knowledge.id}
                               className={`rounded px-1.5 py-0.5 text-[11px] ${
                                 isLearned
                                   ? 'bg-white text-text-muted ring-1 ring-border'
                                   : 'bg-surface-2 text-text-subtle'
                               }`}
                             >
-                              {k.name}
+                              {knowledge.name}
                             </span>
                           ))}
                         </div>
                       </div>
-                      <span className="shrink-0 text-xs text-text-subtle">{c.knowledge.length} 个知识点</span>
+                      <span className="shrink-0 text-xs text-text-subtle">
+                        {chapter.knowledge.length} 个知识点
+                      </span>
                     </button>
                   </li>
                 )
@@ -580,13 +702,48 @@ export function SubjectDiagnostic() {
             </ul>
           </div>
 
+      {/* 生成中 / 中断 / 失败提示 */}
+          {pendingJob?.status === 'running' && (
+            <div className="flex items-start gap-2 rounded-md border border-info/30 bg-info-soft px-3 py-2 text-sm text-info">
+              <Loader2 size={16} className="mt-0.5 shrink-0 animate-spin" />
+              <div>
+                <div className="font-medium">正在生成测评题，可以先去其他页面</div>
+                <div className="mt-0.5 text-xs opacity-90">
+                  生成会在后台继续，完成后回到本页即可继续作答，不会重复消耗额度。
+                </div>
+              </div>
+            </div>
+          )}
+          {pendingJob?.status === 'interrupted' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning">
+              <span>上次生成测评题因退出程序未完成，可一键重新发起。</span>
+              <div className="flex gap-2">
+                <button type="button" className="btn-secondary px-2.5 py-1 text-xs" onClick={() => void startQuiz()}>
+                  重新生成
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost px-2.5 py-1 text-xs"
+                  onClick={() => dismissPendingJob('diagnostic', subjectId, effDirection)}
+                >
+                  忽略
+                </button>
+              </div>
+            </div>
+          )}
+          {pendingJob?.status === 'failed' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+              <span>{pendingJob.errorMessage ?? '出题失败，请重试。'}</span>
+              <button type="button" className="btn-secondary px-2.5 py-1 text-xs" onClick={() => void startQuiz()}>
+                重试
+              </button>
+            </div>
+          )}
+
           {loadError && (
             <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
               <AlertTriangle size={16} />
-              <div>
-                <div className="font-medium">出题失败</div>
-                <div className="mt-0.5 text-xs opacity-90">{loadError}</div>
-              </div>
+              <div>{loadError}</div>
             </div>
           )}
 
@@ -599,48 +756,49 @@ export function SubjectDiagnostic() {
       )}
 
       {/* ===== 第 4 步：作答 + 报告 ===== */}
-      {step === 4 && quiz && (
+      {step === 4 && (reportResult || quiz) && (
         <div className="space-y-4">
-          {/* 来源标注 */}
           <div
             className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${
-              quizSource === 'demo' ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
+              draft.source === 'demo'
+                ? 'bg-warning-soft text-warning'
+                : 'bg-success-soft text-success'
             }`}
           >
-            {quizSource === 'deepseek' ? (
+            {draft.source === 'deepseek' ? (
               <>
-                <Sparkles size={15} /> DeepSeek 实时出题
+                <Sparkles size={15} /> AI 实时出题
               </>
-            ) : quizSource === 'public' ? (
+            ) : draft.source === 'public' ? (
               <>
                 <Sparkles size={15} /> 公共免费真 AI 实时出题（本次消耗 1 次免费体验额度）
               </>
             ) : (
               <>
-                <Sparkles size={15} /> 演示题库模式（配置 DeepSeek API Key 或使用公共体验额度可解锁实时动态出题）
+                <Sparkles size={15} /> 演示题库模式（配置个人 AI 服务或使用公共体验额度可解锁实时动态出题）
               </>
             )}
           </div>
 
-          {quizSource === 'demo' && quizFallbackReason && (
+          {draft.source === 'demo' && draft.fallbackReason && (
             <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
               <AlertTriangle size={16} className="mt-0.5 shrink-0" />
               <div>
                 <div className="font-medium">AI 实时出题未成功，已回退本地示范题库</div>
-                <div className="mt-0.5 text-xs opacity-90">{quizFallbackReason}</div>
+                <div className="mt-0.5 text-xs opacity-90">{draft.fallbackReason}</div>
                 <div className="mt-0.5 text-xs opacity-90">
-                  请到“设置与模型配置”测试连通性，确认 Base URL、API Key 与账户余额后重试。
+                  请到设置页的 AI 服务设置中测试连通性，确认接口地址与账户余额后重试。
                 </div>
               </div>
             </div>
           )}
 
-          {!showReport ? (
+          {!reportResult && quiz ? (
             <>
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-text">
                   <FileQuestion size={16} className="mr-1 inline align-text-bottom text-accent" />
-                  5 题定向摸底（仅覆盖已学章节）
+                  5 道测评题（仅覆盖已学章节）
                 </h3>
                 <span className="text-sm text-text-muted">
                   已作答 <span className="font-semibold text-text">{answeredCount}</span> / {quiz.length}
@@ -648,43 +806,46 @@ export function SubjectDiagnostic() {
               </div>
 
               <div className="space-y-3">
-                {quiz.map((q, i) => (
-                  <div key={q.id} className="card">
+                {quiz.map((question, index) => (
+                  <div key={question.id} className="card">
                     <div className="flex items-start gap-2">
                       <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-semibold text-accent">
-                        {i + 1}
+                        {index + 1}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm leading-relaxed text-text">
-                          <MathText text={q.stem} />
+                        <div className="text-base leading-relaxed text-text md:text-lg">
+                          <MathText text={question.stem} />
                         </div>
                         <div className="mt-1 text-xs text-text-subtle">
-                          关联知识点：{q.knowledgeName ?? q.knowledgeId}
+                          关联知识点：{question.knowledgeName ?? question.knowledgeId}
                         </div>
                         <div className="mt-3 grid gap-1.5">
-                          {q.options?.map((opt, idx) => {
-                            const selected = q.answer === String(idx)
+                          {question.options?.map((option, optionIndex) => {
+                            const selected = question.answer === String(optionIndex)
                             return (
                               <button
-                                key={idx}
+                                key={optionIndex}
                                 type="button"
-                                onClick={() => selectOption(q.id, idx)}
-                                className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors ${
+                                onClick={() => selectOption(question.id, optionIndex)}
+                                className={`flex items-center gap-2 rounded-md border-[1.5px] px-3 py-2 text-left text-sm transition-colors md:text-base ${
                                   selected
-                                    ? 'border-accent bg-accent-soft text-accent'
+                                    ? 'border-accent bg-accent-soft text-accent ring-2 ring-accent-ring'
                                     : 'border-border bg-white text-text hover:bg-surface-2'
                                 }`}
                               >
                                 <span
                                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] ${
-                                    selected ? 'border-accent bg-accent text-white' : 'border-border-strong text-text-subtle'
+                                    selected
+                                      ? 'border-accent bg-accent text-white'
+                                      : 'border-border-strong text-text-subtle'
                                   }`}
                                 >
-                                  {String.fromCharCode(65 + idx)}
+                                  {String.fromCharCode(65 + optionIndex)}
                                 </span>
-                                <span className="min-w-0">
-                                  <MathText text={opt} />
+                                <span className="min-w-0 flex-1">
+                                  <MathText text={option} />
                                 </span>
+                                {selected && <Check size={14} className="shrink-0" />}
                               </button>
                             )
                           })}
@@ -696,7 +857,7 @@ export function SubjectDiagnostic() {
               </div>
 
               <div className="flex justify-between">
-                <button type="button" className="btn-secondary" onClick={restart}>
+                <button type="button" className="btn-secondary" onClick={requestRestart}>
                   <RotateCcw size={15} /> 重新调整进度
                 </button>
                 <button
@@ -705,26 +866,74 @@ export function SubjectDiagnostic() {
                   disabled={!canSubmit}
                   onClick={submitQuiz}
                 >
-                  提交并生成诊断报告 <ArrowRight size={15} />
+                  提交并生成测评报告 <ArrowRight size={15} />
                 </button>
               </div>
             </>
           ) : (
-            result && <ReportView result={result} onRestart={restart} onOverview={() => navigate('/overview')} />
+            reportResult && (
+              <ReportView
+                result={reportResult}
+                onRestart={requestRestart}
+                onOverview={() => navigate('/overview')}
+              />
+            )
           )}
         </div>
       )}
 
-      {step === 4 && !quiz && !loading && (
+      {step === 4 && !reportResult && !quiz && !loading && (
         <div className="card text-center text-sm text-text-muted">
           暂无题目，请返回上一步重新生成。
+        </div>
+      )}
+
+      {/* 重新测评二次确认 */}
+      {confirmRestart && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-md">
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-warning" />
+              <div>
+                <h3 className="text-base font-semibold text-text">确认放弃本次测评？</h3>
+                <p className="mt-1 text-sm leading-relaxed text-text-muted">
+                  当前还有 {quiz ? quiz.filter((question) => question.answer === '').length : 0}{' '}
+                  道题未作答，放弃后本次测评草稿会被清理，重新生成会消耗一次 AI 额度。
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" className="btn-secondary" onClick={() => setConfirmRestart(false)}>
+                继续作答
+              </button>
+              <button type="button" className="btn-primary" onClick={doRestart}>
+                确认放弃
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
   )
 }
 
-/* ===================== 诊断报告视图 ===================== */
+/* ===================== 测评报告视图 ===================== */
+
+function nodeLevelLabel(node: KnowledgeNode): string {
+  const level = node.masteryLevel ?? 'unassessed'
+  if (level === 'unassessed' || level === 'evaluating') {
+    return level === 'unassessed' ? '已学待测' : '评估中'
+  }
+  return `${node.masteryScore} 分`
+}
+
+function nodeLevelTone(node: KnowledgeNode): string {
+  const level = node.masteryLevel ?? 'unassessed'
+  if (level === 'mastered') return 'text-success'
+  if (level === 'weak') return 'text-danger'
+  if (level === 'basic') return 'text-accent'
+  return 'text-text-subtle'
+}
 
 function ReportView({
   result,
@@ -738,11 +947,16 @@ function ReportView({
   const { getKnowledgeNodes } = useApp()
   const { subjectId, direction } = result.survey
   const nodes = getKnowledgeNodes(subjectId, direction)
-  const learned = nodes.filter((n) => n.isLearned)
-  const weak = learned.filter((n) => n.isWeak)
-  const correctCount = result.questions.filter((q) => q.correct).length
+  const learned = nodes.filter((node) => node.isLearned)
+  const sampledIds = new Set(result.questions.map((question) => question.knowledgeId))
+  const sampled = learned.filter((node) => sampledIds.has(node.id))
+  const pending = learned.filter((node) => !sampledIds.has(node.id))
+  const weak = filterWeakNodes(learned)
+  const overall = computeOverallMastery(learned)
+  const correctCount = result.questions.filter((question) => question.correct).length
   const currentTitle =
-    getChapters(subjectId, direction).find((c) => c.id === result.survey.currentChapterId)?.title ?? '—'
+    getChapters(subjectId, direction).find((chapter) => chapter.id === result.survey.currentChapterId)
+      ?.title ?? '—'
 
   return (
     <div className="space-y-4">
@@ -752,19 +966,19 @@ function ReportView({
             <BarChart3 size={28} />
           </div>
           <div>
-            <div className="text-xs text-text-muted">本次摸底得分</div>
+            <div className="text-xs text-text-muted">本次答题正确率</div>
             <div className="text-3xl font-bold text-text">
               {result.report.overallScore}
-              <span className="text-base font-normal text-text-subtle"> / 100</span>
+              <span className="text-base font-normal text-text-subtle">%</span>
             </div>
             <div className="text-xs text-text-subtle">
-              答对 {correctCount} / {result.questions.length} 题 · 仅覆盖已学章节（截至：{currentTitle}）
+              答对 {correctCount} / {result.questions.length} 题 · 抽测 {sampled.length} 个知识点 · 进度截至：{currentTitle}
             </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn-secondary" onClick={onOverview}>
-            查看学习概览 <ArrowRight size={14} />
+            查看我的学习情况 <ArrowRight size={14} />
           </button>
           <Link to="/plan" className="btn-primary">
             前往制定专属课表 <CalendarDays size={14} />
@@ -775,40 +989,46 @@ function ReportView({
       <div className="card">
         <h3 className="font-semibold text-text">评估总结</h3>
         <p className="mt-1.5 text-sm leading-relaxed text-text-muted">{result.report.summary}</p>
+        <p className="mt-2 text-xs leading-relaxed text-text-subtle">
+          已形成结论 {overall.assessedCount} 个 · 正在评估 {overall.evaluatingCount} 个 · 已学待测{' '}
+          {overall.unassessedCount} 个。测评只抽测 5 个知识点，其余已学知识点会在后续练习中逐步形成结论。
+        </p>
       </div>
 
       {/* 逐题复盘 */}
       <div className="card">
         <h3 className="font-semibold text-text">逐题对错复盘</h3>
         <div className="mt-3 space-y-3">
-          {result.questions.map((q, i) => {
-            const correctIdx = Number(q.referenceAnswer)
+          {result.questions.map((question, index) => {
+            const correctIndex = Number(question.referenceAnswer)
             return (
               <div
-                key={q.id}
+                key={question.id}
                 className={`rounded-md border p-3 ${
-                  q.correct ? 'border-success/40 bg-success-soft/30' : 'border-danger/40 bg-danger-soft/30'
+                  question.correct
+                    ? 'border-success/40 bg-success-soft/30'
+                    : 'border-danger/40 bg-danger-soft/30'
                 }`}
               >
                 <div className="flex items-start gap-2">
-                  {q.correct ? (
+                  {question.correct ? (
                     <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-success" />
                   ) : (
                     <XCircle size={16} className="mt-0.5 shrink-0 text-danger" />
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="text-sm leading-relaxed text-text">
-                      <span className="mr-1 font-medium">{i + 1}.</span>
-                      <MathText text={q.stem} />
+                      <span className="mr-1 font-medium">{index + 1}.</span>
+                      <MathText text={question.stem} />
                     </div>
-                    {q.options && (
+                    {question.options && (
                       <div className="mt-2 space-y-1">
-                        {q.options.map((opt, idx) => {
-                          const isCorrect = idx === correctIdx
-                          const isUser = q.answer === String(idx)
+                        {question.options.map((option, optionIndex) => {
+                          const isCorrect = optionIndex === correctIndex
+                          const isUser = question.answer === String(optionIndex)
                           return (
                             <div
-                              key={idx}
+                              key={optionIndex}
                               className={`flex items-center gap-2 rounded px-2 py-1 text-xs ${
                                 isCorrect
                                   ? 'bg-success-soft text-success'
@@ -817,8 +1037,10 @@ function ReportView({
                                     : 'text-text-muted'
                               }`}
                             >
-                              <span className="font-medium">{String.fromCharCode(65 + idx)}.</span>
-                              <MathText text={opt} />
+                              <span className="font-medium">
+                                {String.fromCharCode(65 + optionIndex)}.
+                              </span>
+                              <MathText text={option} />
                               {isCorrect && <span className="ml-auto">正确答案</span>}
                               {isUser && !isCorrect && <span className="ml-auto">你的选择</span>}
                             </div>
@@ -826,10 +1048,10 @@ function ReportView({
                         })}
                       </div>
                     )}
-                    {q.explanation && (
+                    {question.explanation && (
                       <div className="mt-2 rounded bg-white/70 px-2 py-1.5 text-xs leading-relaxed text-text-muted">
                         <span className="font-medium text-text">解析：</span>
-                        <MathText text={q.explanation} />
+                        <MathText text={question.explanation} />
                       </div>
                     )}
                   </div>
@@ -840,56 +1062,64 @@ function ReportView({
         </div>
       </div>
 
-      {/* 掌握度画像 + 薄弱点 */}
+      {/* 学习情况 + 薄弱点 */}
       <div className="grid gap-4 md:grid-cols-2">
         <div className="card">
-          <h3 className="font-semibold text-text">已学范围掌握度画像</h3>
-          <p className="mt-0.5 text-xs text-text-subtle">共 {learned.length} 个已学知识点</p>
+          <h3 className="font-semibold text-text">本次抽测知识点的学习情况</h3>
+          <p className="mt-0.5 text-xs text-text-subtle">
+            抽测 {sampled.length} 个 · 其余 {pending.length} 个已学知识点为“已学待测”
+          </p>
           <div className="mt-3 space-y-1.5">
-            {learned.slice(0, 10).map((n) => (
-              <div key={n.id} className="flex items-center gap-2">
-                <span className="w-40 truncate text-xs text-text">{n.name}</span>
+            {sampled.slice(0, 10).map((node) => (
+              <div key={node.id} className="flex items-center gap-2">
+                <span className="w-40 truncate text-xs text-text">{node.name}</span>
                 <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-2">
                   <div
-                    className={`h-full rounded-full ${n.isWeak ? 'bg-danger' : 'bg-success'}`}
-                    style={{ width: `${n.masteryScore}%` }}
+                    className={`h-full rounded-full ${
+                      node.masteryLevel === 'weak'
+                        ? 'bg-danger'
+                        : node.masteryLevel === 'mastered'
+                          ? 'bg-success'
+                          : 'bg-accent'
+                    }`}
+                    style={{ width: `${Math.max(2, node.masteryScore)}%` }}
                   />
                 </div>
-                <span
-                  className={`w-9 text-right text-xs font-medium ${
-                    n.isWeak ? 'text-danger' : 'text-success'
-                  }`}
-                >
-                  {n.masteryScore}
+                <span className={`w-16 text-right text-xs font-medium ${nodeLevelTone(node)}`}>
+                  {nodeLevelLabel(node)}
                 </span>
               </div>
             ))}
-            {learned.length > 10 && (
-              <div className="text-xs text-text-subtle">还有 {learned.length - 10} 个知识点，详见学习概览。</div>
+            {sampled.length === 0 && (
+              <p className="text-sm text-text-muted">暂无抽测知识点。</p>
             )}
           </div>
         </div>
 
         <div className="card">
-          <h3 className="font-semibold text-text">识别出的薄弱知识点</h3>
+          <h3 className="font-semibold text-text">需要加强的知识点</h3>
           {weak.length === 0 ? (
-            <p className="mt-2 text-sm text-text-muted">暂未发现明显薄弱点，继续保持。</p>
+            <p className="mt-2 text-sm text-text-muted">
+              本次抽测暂未发现需要加强的知识点，继续练习会逐步形成完整判断。
+            </p>
           ) : (
             <ul className="mt-2 divide-y divide-border">
-              {weak.map((n) => (
-                <li key={n.id} className="flex items-center justify-between py-2">
-                  <span className="text-sm text-text">{n.name}</span>
-                  <span className="text-sm font-medium text-danger">{n.masteryScore} 分</span>
+              {weak.map((node) => (
+                <li key={node.id} className="flex items-center justify-between py-2">
+                  <span className="text-sm text-text">{node.name}</span>
+                  <span className="text-sm font-medium text-danger">
+                    {node.masteryScore} 分 · 需要加强
+                  </span>
                 </li>
               ))}
             </ul>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="button" className="btn-secondary text-xs" onClick={onRestart}>
-              <RotateCcw size={13} /> 重新摸底
+              <RotateCcw size={13} /> 重新测水平
             </button>
             <button type="button" className="btn-ghost text-xs" onClick={onOverview}>
-              查看学习概览 <ArrowRight size={13} />
+              查看我的学习情况 <ArrowRight size={13} />
             </button>
           </div>
         </div>

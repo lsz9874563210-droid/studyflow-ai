@@ -114,6 +114,8 @@ function SettingsPanel() {
   const [nickname, setNickname] = useState(activeAccount.nickname)
   const [grade, setGrade] = useState<GradeLevel>(activeAccount.grade)
   const [profileSaved, setProfileSaved] = useState(false)
+  /** 高级设置折叠状态：API Key 表单、自定义服务器、离线备份与本地数据维护 */
+  const [advancedOpen, setAdvancedOpen] = useState(false)
 
   // AI 运行来源与路演通行码
   const aiSource = useAiRunSource(ai)
@@ -362,7 +364,7 @@ function SettingsPanel() {
       ? {
           tone: 'warning' as const,
           icon: 'sparkles' as const,
-          title: '已开启“强制视觉演示模式（Mock Demo）”',
+          title: '已开启“强制使用演示批改”',
           desc: '你已填写 Qwen-VL Key，但勾选了强制演示开关：错题识图与手写批改会走本地高保真模拟，不消耗个人额度。取消勾选并保存后立即恢复真实识图。',
         }
       : visionPublicReady
@@ -375,14 +377,14 @@ function SettingsPanel() {
         : {
             tone: 'warning' as const,
             icon: 'sparkles' as const,
-            title: '当前为“视觉演示模式（Mock Demo）”',
-            desc: '尚未填写 Qwen-VL API Key，且公共识图体验额度不可用，错题识别与手写批改将走含标准 LaTeX 错因分析与知识点扣分联动的本地模拟。',
+            title: '当前为“演示批改（示例数据）”',
+            desc: '尚未填写 AI 图片识别服务 Key，且公共识图体验额度不可用，错题识别与手写批改将走含标准公式错因分析与知识点扣分联动的本地模拟。',
           }
     : {
         tone: 'success' as const,
         icon: 'check' as const,
-        title: 'Qwen-VL 已配置，实时识图已就绪',
-        desc: '当前已配置个人 API Key 且未启用演示模式，将调用真实视觉模型进行识图。',
+        title: 'AI 图片识别已配置，实时批改已就绪',
+        desc: '当前已配置个人 API Key 且未启用演示批改，将调用真实视觉模型进行识图。',
       }
 
   const bannerClass =
@@ -399,8 +401,8 @@ function SettingsPanel() {
         <h3 className="font-semibold text-text">账号资料</h3>
         <p className="mt-0.5 text-xs text-text-muted">
           {activeAccount.isGuest
-            ? '当前为游客体验模式，档案为内置演示数据。可在顶部切换处新建“我的学习账号”，每个账号独立保存自己的模型配置。'
-            : '每个账号独立关联并本地加密存储自己的 DeepSeek 与 Qwen-VL API Key。'}
+            ? '当前为游客体验模式，档案为内置演示数据。可在顶部切换处新建“我的学习账号”，每个账号独立保存自己的 AI 服务配置。'
+            : '每个账号独立关联并本地加密存储自己的 AI 服务配置。'}
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <div>
@@ -447,8 +449,8 @@ function SettingsPanel() {
           <div>
             <h3 className="font-semibold text-text">AI 运行来源</h3>
             <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
-              三层优先级：个人 API Key（不限次）→ 公共免费真 AI 体验（每日限额）→ 本地演示模式。
-              公共通道的密钥只保存在服务端环境变量中，前端无法读取，也绝不写入代码。
+              三层优先级：个人 AI 服务（不限次）→ 公共免费真 AI 体验（每日限额）→ 本地演示模式。
+              公共通道的密钥只保存在服务端，前端无法读取，也绝不写入代码。
             </p>
           </div>
           <span
@@ -503,7 +505,7 @@ function SettingsPanel() {
               ? `今日普通访客额度：文本 ${quota.quota.deepseek.limit} 次 / 识图 ${quota.quota.qwen.limit} 次`
               : quota.status === 'checking'
                 ? '正在检测公共体验通道…'
-                : '未接入公共体验通道，当前按个人 Key 或本地演示运行'}
+                : '未接入公共体验通道，当前按个人 AI 服务或本地演示运行'}
           </span>
         </div>
 
@@ -524,7 +526,7 @@ function SettingsPanel() {
               </button>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
-              与服务端环境变量 DEMO_PASSCODE 一致时，公共免费真 AI 不限次调用且不占用普通访客额度，
+              与活动通行码一致时，公共免费真 AI 不限次调用且不占用普通访客额度，
               适合线下路演与评委复核；通行码只保存在本机浏览器，不会上传云端。
             </p>
             {passcodeNotice && (
@@ -536,7 +538,28 @@ function SettingsPanel() {
         )}
       </section>
 
-      {/* DeepSeek */}
+      {/* 高级设置折叠入口：API Key、自定义服务器、离线备份与本地数据维护 */}
+      <section className="card">
+        <button
+          type="button"
+          className="flex w-full items-center justify-between gap-2 text-left"
+          onClick={() => setAdvancedOpen((value) => !value)}
+          aria-expanded={advancedOpen}
+        >
+          <div>
+            <h3 className="font-semibold text-text">高级设置</h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
+              填写自己的 API Key、自定义云端服务器、离线备份与本地数据维护。日常演示无需展开，公共免费通道与演示模式即可体验全部功能。
+            </p>
+          </div>
+          <span className="shrink-0 text-text-muted">
+            {advancedOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+          </span>
+        </button>
+      </section>
+
+      {/* DeepSeek（高级设置） */}
+      {advancedOpen && (
       <section className="card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -545,7 +568,7 @@ function SettingsPanel() {
             </div>
             <div>
               <h3 className="font-semibold text-text">文本推理模型 · DeepSeek</h3>
-              <p className="text-xs text-text-muted">负责摸底出题、动态排课、自适应刷题、课堂文本与公式总结（约 80% 请求）</p>
+              <p className="text-xs text-text-muted">负责水平测评出题、动态排课、自适应刷题、课堂文本与公式总结（约 80% 请求）</p>
             </div>
           </div>
           <label className="flex items-center gap-2 text-sm text-text-muted">
@@ -617,8 +640,10 @@ function SettingsPanel() {
           </div>
         )}
       </section>
+      )}
 
-      {/* Qwen-VL */}
+      {/* Qwen-VL（高级设置） */}
+      {advancedOpen && (
       <section className="card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -749,6 +774,7 @@ function SettingsPanel() {
           </div>
         )}
       </section>
+      )}
 
       {/* 云端账号与跨端同步（Supabase） */}
       <section className="card scroll-mt-20" id="cloud-sync">
@@ -758,7 +784,7 @@ function SettingsPanel() {
               <Cloud size={17} />
             </div>
             <div>
-              <h3 className="font-semibold text-text">云端账号与跨端同步（Supabase）</h3>
+              <h3 className="font-semibold text-text">云端账号与跨端同步</h3>
               <p className="text-xs text-text-muted">
                 用邮箱 + 密码登录后，电脑排课与平板批改之间自动同步；不登录也不影响本地使用
               </p>
@@ -782,8 +808,7 @@ function SettingsPanel() {
         <div className="mt-3 flex items-start gap-2 rounded-md bg-info-soft px-3 py-2.5 text-xs leading-relaxed text-info">
           <ShieldCheck size={15} className="mt-0.5 shrink-0" />
           <span>
-            仅同步学习进度、掌握度画像、课表、错题与课堂总结；DeepSeek 与 Qwen-VL 的 API Key
-            仅加密保存在本机，绝不上传云端。
+            仅同步学习进度、学习情况、课表、错题与课堂总结；AI 服务的密钥仅加密保存在本机，绝不上传云端。
           </span>
         </div>
 
@@ -796,7 +821,7 @@ function SettingsPanel() {
                   未配置云端同步服务，当前使用本地存储模式
                 </div>
                 <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
-                  不影响全部功能使用；配置免费的 Supabase 项目后即可跨设备自动同步。
+                  不影响全部功能使用；配置免费的云端同步服务后即可跨设备自动同步。
                 </p>
               </div>
             </div>
@@ -1046,7 +1071,8 @@ function SettingsPanel() {
         )}
       </section>
 
-      {/* 离线学习档案备份与迁移 */}
+      {/* 离线学习档案备份与迁移（高级设置） */}
+      {advancedOpen && (
       <section className="card">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
@@ -1118,6 +1144,7 @@ function SettingsPanel() {
           </div>
         )}
       </section>
+      )}
 
       {/* 多端安装与桌面版 */}
       <section className="card">
@@ -1180,17 +1207,19 @@ function SettingsPanel() {
         </div>
       </section>
 
-      {/* 安全说明 */}
+      {/* 安全说明与本地存储维护 */}
+      {advancedOpen && (
       <section className="card">
         <div className="flex items-start gap-2">
           <Info size={16} className="mt-0.5 text-text-muted" />
           <div className="text-sm leading-relaxed text-text-muted">
-            <p>所有 API Key 仅在本机浏览器内以轻量加密方式保存（IndexedDB / LocalStorage），不会上传到任何后端，也不会硬编码进源码或提交到 Git；云端同步与离线导出会自动剥离双模型 Key。</p>
+            <p>所有 API Key 仅在本机浏览器内以轻量加密方式保存（本地存储），不会上传到任何后端，也不会硬编码进源码或提交到 Git；云端同步与离线导出会自动剥离双模型 Key。</p>
             <p className="mt-1">若测试失败，请依次排查：Base URL 是否含 <span className="font-mono">/v1</span>、是否存在浏览器跨域（CORS）限制、Key 是否有效及账户余额是否充足。</p>
             <p className="mt-1">浏览器 / PWA 直连若被服务商 CORS 拦截，Windows 桌面客户端会自动改走主进程安全请求通道（仅放行 DeepSeek 与阿里云百炼官方域名），无需关闭任何浏览器安全策略。</p>
           </div>
         </div>
       </section>
+      )}
     </div>
   )
 }

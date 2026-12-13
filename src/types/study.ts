@@ -96,6 +96,57 @@ export interface AccountProfile {
   updatedAt: string
 }
 
+/* ===================== 五态证据驱动掌握度 ===================== */
+
+/**
+ * 掌握度五态：
+ * - unassessed 待测评：尚无有效作答；
+ * - evaluating 正在评估：已测 1~2 次，尚未形成结论；
+ * - weak 需要加强：证据充分但表现偏低，或最近连续两次遇阻；
+ * - basic 基本掌握：证据充分、表现中等，或缺少进阶题独立答对；
+ * - mastered 熟练掌握：证据充分、分数达标且存在进阶题独立答对。
+ */
+export type MasteryLevel = 'unassessed' | 'evaluating' | 'weak' | 'basic' | 'mastered'
+
+export const MASTERY_LEVEL_LABELS: Record<MasteryLevel, string> = {
+  unassessed: '待测评',
+  evaluating: '正在评估',
+  weak: '需要加强',
+  basic: '基本掌握',
+  mastered: '熟练掌握',
+}
+
+/** 复习紧迫度（与历史掌握度彻底分离，时间流逝绝不下调分数与等级） */
+export type ReviewUrgency = 'normal' | 'upcoming' | 'recommended' | 'urgent'
+
+export const REVIEW_URGENCY_LABELS: Record<ReviewUrgency, string> = {
+  normal: '无需额外复习',
+  upcoming: '可以安排复习',
+  recommended: '建议尽快复习',
+  urgent: '建议立即复习',
+}
+
+/** 单次作答证据来源 */
+export type AttemptSource = 'diagnostic' | 'quiz' | 'mistake' | 'review'
+
+/** 单次作答记录：全站掌握度计算的唯一证据，attemptId 为幂等去重主键 */
+export interface AttemptRecord {
+  attemptId: string
+  subjectId: SubjectId
+  direction?: EnglishDirection
+  knowledgeId: string
+  difficulty: QuizDifficulty
+  correct: boolean
+  /** 是否查看过提示后作答 */
+  usedHint: boolean
+  source: AttemptSource
+  /** 预留给争议题撤分：计算时自动排除 disputed === true */
+  disputed?: boolean
+  /** 预留给错因分类再练 */
+  errorType?: string
+  createdAt: string
+}
+
 /* ===================== 学科大纲与知识点 ===================== */
 
 /** 知识点节点 */
@@ -106,14 +157,26 @@ export interface KnowledgeNode {
   name: string
   /** 是否已学（依据 LearningProgress 派生，可被覆盖） */
   isLearned: boolean
-  /** 掌握度 0-100 */
+  /** 掌握度 0-100（证据驱动，无证据时为 0） */
   masteryScore: number
-  /** 是否薄弱 */
+  /** 是否薄弱（恒等于 masteryLevel === 'weak'） */
   isWeak: boolean
   /** 最近练习时间（ISO） */
   lastPracticedAt?: string
   /** 下次建议复习时间（ISO） */
   nextReviewAt?: string
+  /** 五态掌握等级 */
+  masteryLevel?: MasteryLevel
+  /** 有效作答证据条数 */
+  evidenceCount?: number
+  /** 面向学生的自然语言判断依据 */
+  masteryBasis?: string
+  /** 跨天再次独立答对后的稳定掌握徽章 */
+  isStableMastered?: boolean
+  /** 复习紧迫度 */
+  reviewUrgency?: ReviewUrgency
+  /** 距上次练习天数 */
+  daysSincePractice?: number
 }
 
 /** 章节节点 */
@@ -356,8 +419,8 @@ export const QUIZ_DIFFICULTY_LABELS: Record<QuizDifficulty, string> = {
 export type QuizMode = 'weak_points' | 'chapter'
 
 export const QUIZ_MODE_LABELS: Record<QuizMode, string> = {
-  weak_points: '针对薄弱点智能出题',
-  chapter: '按指定章节出题',
+  weak_points: '专练我的薄弱点',
+  chapter: '按章节出题',
 }
 
 /** 题型组合：混合测验 / 专项手写推导 / 快速单选 */
@@ -423,6 +486,36 @@ export interface HandwritingGradeResult {
   fallbackReason?: string
 }
 
+/* ===================== 历史练习记录（离线免费回看） ===================== */
+
+/** 历史练习中单题的作答快照 */
+export interface QuizHistoryAnswer {
+  /** 选择题选中的选项索引 */
+  selected?: number
+  /** 主观题文本作答 */
+  text?: string
+  correct: boolean
+  /** 主观题得分 */
+  score?: number
+  /** 主观题逐行批改结果 */
+  grade?: HandwritingGradeResult
+}
+
+/** 一组已完成练习的归档记录（不重复消耗 AI 额度即可回看原题与解析） */
+export interface QuizHistoryRecord {
+  id: string
+  subjectId: SubjectId
+  direction?: EnglishDirection
+  title: string
+  difficulty: QuizDifficulty
+  mode: QuizMode
+  questions: QuizQuestion[]
+  userAnswers: Record<string, QuizHistoryAnswer>
+  correctCount: number
+  totalCount: number
+  completedAt: string
+}
+
 /* ===================== 按账号隔离的学习状态存储 ===================== */
 
 /**
@@ -440,6 +533,10 @@ export interface AccountStudyData {
   mistakes: MistakeRecord[]
   /** 课堂总结与公式速查卡 */
   lectureNotes: LectureNote[]
+  /** 全站作答证据（掌握度唯一真相源） */
+  attempts?: AttemptRecord[]
+  /** 历史练习记录（每账号最多保留最近 10 组） */
+  quizHistory?: QuizHistoryRecord[]
   /** 学习数据最后更新时间（ISO），用于云端时间戳对比同步 */
   updatedAt?: string
 }
@@ -452,6 +549,8 @@ export function createEmptyAccountStudyData(): AccountStudyData {
     diagnostics: [],
     mistakes: [],
     lectureNotes: [],
+    attempts: [],
+    quizHistory: [],
   }
 }
 

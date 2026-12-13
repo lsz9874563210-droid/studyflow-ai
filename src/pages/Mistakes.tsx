@@ -114,6 +114,20 @@ export function Mistakes() {
   const [mistakeNotice, setMistakeNotice] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<MistakeReviewStatus | 'all'>('all')
   const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const [previewZoom, setPreviewZoom] = useState(1)
+
+  /* 大图预览：Esc 关闭，滚轮缩放 */
+  useEffect(() => {
+    if (!previewImage) return
+    const handler = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPreviewImage(null)
+        setPreviewZoom(1)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [previewImage])
 
   /* ---------------- Tab 2：课堂总结 ---------------- */
   const lectureFileRef = useRef<HTMLInputElement>(null)
@@ -360,7 +374,7 @@ export function Mistakes() {
       addLectureNote(note)
       setLectureNotice(
         result.sourceType === 'deepseek'
-          ? 'DeepSeek 已提炼完成，并保存到历史记录。'
+          ? 'AI 已提炼完成，并保存到历史记录。'
           : result.sourceType === 'public'
             ? '公共免费真 AI 已提炼完成（本次消耗 1 次免费体验额度），并保存到历史记录。'
             : '已生成智能演示总结，并保存到历史记录。',
@@ -489,7 +503,7 @@ export function Mistakes() {
             <div>
               <h3 className="font-semibold text-text">上传错题 / 试卷图片</h3>
               <p className="mt-1 text-xs text-text-muted">
-                支持点击选择或拖拽 JPG / PNG / WebP，手机端可直接拍照。图片会先本地压缩，再存入 IndexedDB。
+                支持点击选择或拖拽 JPG / PNG / WebP，手机端可直接拍照。图片会先本地压缩，再存入本地存储。
               </p>
             </div>
 
@@ -591,14 +605,14 @@ export function Mistakes() {
                 }`}
               >
                 <Sparkles size={12} />
-                {visionDemoMode ? '视觉演示模式 Mock Demo' : 'Qwen-VL 实时识图'}
+                {visionDemoMode ? '演示批改（示例数据）' : 'AI 图片识别'}
               </span>
             </div>
 
             {visionDemoMode && (
               <p className="text-xs leading-relaxed text-text-subtle">
-                当前为视觉演示模式（Mock Demo），已完整演示错因分析与掌握度扣分联动；
-                待配置通义千问 Qwen-VL API Key 或公共体验额度恢复后，自动切换实时识图。
+                当前为演示批改（示例数据），已完整演示错因分析与学习情况联动；
+                配置 AI 图片识别服务或公共体验额度恢复后，自动切换真实识图。
               </p>
             )}
 
@@ -622,10 +636,10 @@ export function Mistakes() {
                 >
                   <Sparkles size={12} />
                   {analysis.isDemo
-                    ? '视觉演示结果'
+                    ? '演示批改结果'
                     : analysis.isPublic
-                      ? 'Qwen-VL 实时识别（公共体验）'
-                      : 'Qwen-VL 实时识别'}
+                      ? 'AI 图片识别（公共体验）'
+                      : 'AI 图片识别'}
                 </span>
               </div>
 
@@ -638,10 +652,10 @@ export function Mistakes() {
                 <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
                   <AlertTriangle size={16} className="mt-0.5 shrink-0" />
                   <div>
-                    <div className="font-medium">Qwen-VL 实时识图未成功，已回退视觉演示模式</div>
+                    <div className="font-medium">AI 图片识别未成功，已回退演示批改</div>
                     <div className="mt-0.5 text-xs opacity-90">{analysis.fallbackReason}</div>
                     <div className="mt-0.5 text-xs opacity-90">
-                      请到“设置与模型配置”确认已填 Key、未勾选强制演示模式，并点击测试连通性。
+                      请到“设置与 AI 服务”的高级设置中确认已填 Key、未勾选强制演示，并点击测试连通性。
                     </div>
                   </div>
                 </div>
@@ -754,7 +768,13 @@ export function Mistakes() {
               <ul className="divide-y divide-border">
                 {filteredMistakes.map((record) => (
                   <li key={record.id} className="flex gap-3 py-3">
-                    <MistakeThumb record={record} onPreview={setPreviewImage} />
+                    <MistakeThumb
+                      record={record}
+                      onPreview={(url) => {
+                        setPreviewImage(url)
+                        setPreviewZoom(1)
+                      }}
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
@@ -764,7 +784,7 @@ export function Mistakes() {
                               : 'bg-success-soft text-success'
                           }`}
                         >
-                          {record.isDemo ? '视觉演示模式' : 'Qwen-VL 实时识图'}
+                          {record.isDemo ? '演示批改（示例数据）' : 'AI 图片识别'}
                         </span>
                         <span className="text-xs text-text-subtle">
                           {new Date(record.createdAt).toLocaleString('zh-CN')}
@@ -927,7 +947,7 @@ export function Mistakes() {
               >
                 <Sparkles size={12} />
                 {aiSource.textMode === 'personal'
-                  ? 'DeepSeek 实时提炼'
+                  ? 'AI 实时提炼'
                   : aiSource.textMode === 'public'
                     ? '公共免费真 AI 提炼'
                     : '智能演示总结'}
@@ -962,7 +982,7 @@ export function Mistakes() {
                   }`}
                 >
                   {summary.sourceType === 'deepseek'
-                    ? 'DeepSeek 实时提炼'
+                    ? 'AI 实时提炼'
                     : summary.sourceType === 'public'
                       ? '公共免费真 AI 提炼'
                       : '智能演示总结'}
@@ -1074,7 +1094,7 @@ export function Mistakes() {
                           }`}
                         >
                           {note.sourceType === 'deepseek'
-                            ? 'DeepSeek 实时提炼'
+                            ? 'AI 实时提炼'
                             : note.sourceType === 'public'
                               ? '公共免费真 AI 提炼'
                               : '智能演示总结'}
@@ -1101,29 +1121,77 @@ export function Mistakes() {
         </>
       )}
 
-      {/* 大图预览 */}
+      {/* 大图预览：支持放大 / 缩小 / 重置 / 滚轮缩放 */}
       {previewImage && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          onClick={() => setPreviewImage(null)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/70 p-4"
+          onClick={() => {
+            setPreviewImage(null)
+            setPreviewZoom(1)
+          }}
         >
           <div
-            className="relative max-h-full max-w-3xl"
+            className="flex flex-wrap items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 text-sm shadow-sm"
             onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="rounded px-2 py-0.5 text-text hover:bg-surface-2"
+              aria-label="缩小"
+              onClick={() => setPreviewZoom((prev) => Math.max(0.5, Math.round((prev - 0.25) * 100) / 100))}
+            >
+              －
+            </button>
+            <span className="w-14 text-center text-xs text-text-muted">
+              {Math.round(previewZoom * 100)}%
+            </span>
+            <button
+              type="button"
+              className="rounded px-2 py-0.5 text-text hover:bg-surface-2"
+              aria-label="放大"
+              onClick={() => setPreviewZoom((prev) => Math.min(3, Math.round((prev + 0.25) * 100) / 100))}
+            >
+              ＋
+            </button>
+            <button
+              type="button"
+              className="rounded px-2 py-0.5 text-xs text-text-muted hover:bg-surface-2"
+              onClick={() => setPreviewZoom(1)}
+            >
+              重置
+            </button>
+            <span className="hidden text-xs text-text-subtle sm:inline">滚轮可缩放 · Esc 关闭</span>
+            <button
+              type="button"
+              aria-label="关闭大图"
+              className="rounded p-1 text-text hover:bg-surface-2"
+              onClick={() => {
+                setPreviewImage(null)
+                setPreviewZoom(1)
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div
+            className="max-h-[82vh] max-w-full overflow-auto rounded-lg bg-white p-1"
+            onClick={(event) => event.stopPropagation()}
+            onWheel={(event) => {
+              setPreviewZoom((prev) =>
+                Math.min(
+                  3,
+                  Math.max(0.5, Math.round((prev + (event.deltaY < 0 ? 0.1 : -0.1)) * 100) / 100),
+                ),
+              )
+            }}
           >
             <img
               src={previewImage}
               alt="错题原图大图"
-              className="max-h-[80vh] w-auto rounded-lg bg-white"
+              style={{ transform: `scale(${previewZoom})`, transformOrigin: 'top center' }}
+              className="max-h-[78vh] w-auto bg-white"
             />
-            <button
-              type="button"
-              aria-label="关闭大图"
-              onClick={() => setPreviewImage(null)}
-              className="absolute right-2 top-2 rounded-full bg-white/90 p-1.5 text-text shadow-sm hover:bg-white"
-            >
-              <X size={16} />
-            </button>
           </div>
         </div>
       )}

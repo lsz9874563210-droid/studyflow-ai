@@ -423,4 +423,125 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 - `docs/COMPETITION_POST.md`：技术架构与体验入口两处补充“内置官方云同步，仅需邮箱 + 密码”。
 - `PROJECT_NOTES.md`：追加本阶段记录并更新 5.2 打包产物体积。
 
+---
+
+## 十二、V1.1 阶段：可信掌握度、全场景防丢题、四态首页与专注答题
+
+> 阶段：V1.1（基线提交 `b4ad4b8`，已打标签 `v1.0-stable` 并推送远端）
+> 日期：2026-12-13
+> 范围红线：只实现任务单 A/B/C/D 四个模块，未提前开发 V1.2 / V1.2.1 任何功能；未做全局深色模式；未引入 `pdfjs-dist`；本阶段不重打 Windows 安装包。
+
+### 12.1 模块 A：五态无约分证据驱动掌握度（完成）
+
+- `src/types/study.ts`：新增 `MasteryLevel`、`ReviewUrgency`、`AttemptSource`、`AttemptRecord`（含预留 `disputed?` / `errorType?`）、`MASTERY_LEVEL_LABELS`、`REVIEW_URGENCY_LABELS`；`KnowledgeNode` 增量补充 `masteryLevel / evidenceCount / masteryBasis / isStableMastered / reviewUrgency / daysSincePractice`；`AccountStudyData` 新增 `attempts?` 与 `quizHistory?`，`createEmptyAccountStudyData()` 同步补空数组。
+- 新增 `src/lib/mastery.ts`（纯函数，全站唯一真相源）：
+  - 单题质量分：独立答对 78 / 90 / 98，提示后答对 66 / 76.5 / 83，答错 15 / 20 / 30（难度系数只进分子权重，绝不进分母，杜绝约分回 100）；
+  - 近因指数加权 `0.78^i`，最多取最近 8 条，四舍五入取整；
+  - 五态门槛：0 条待测评；1~2 条正在评估；3 条以上且分数 < 60 或最近连续 2 次答错为需要加强；3 条以上达标分数且含进阶题独立答对为熟练掌握；其余为基本掌握；
+  - `isStableMastered`：熟练掌握且存在间隔 >= 24 小时（或跨自然日）的两次独立答对；
+  - `computeReviewUrgency` 完全独立，时间流逝只影响紧迫度，绝不下调分数与等级；
+  - `masteryBasis` 生成学生可读的判断依据；
+  - `recomputeKnowledgeNodes` 统一派生 + `attemptId` 幂等去重 + 旧快照兼容（无证据但已有历史分数的节点保留展示）；
+  - `computeOverallMastery` 整体均分仅统计 `weak / basic / mastered`，无结论时返回 `null`。
+- `src/data/demo.ts`：游客示例画像改为“示例作答证据 + 五态派生”，确定性覆盖熟练掌握 / 基本掌握 / 需要加强 / 正在评估 / 待测评，并附带 1~2 个到期复习提醒。
+
+### 12.2 模块 A3：摸底证据粒度与均分口径（完成）
+
+- `src/lib/diagnostic.ts`：删除“已学但未被抽中按整体正确率估算 50~80 分”的逻辑；`buildMasteryFromDiagnostic` 改为返回 `{ nodes, attempts }`，仅为被抽中的 5 个知识点生成 `attemptId = diag_{diagnosticId}_{q.id}`、`source: 'diagnostic'`、`difficulty: 'intermediate'` 的作答证据；其余已学节点保持 `isLearned: true` + 待测评 + 0 分 + 非薄弱；`buildDiagnosticReport` 摘要改写为说明抽测知识点数、需要加强数与“已学待测”数量。
+- `src/pages/Overview.tsx`：整体掌握度只统计已形成结论的知识点，全部待测 / 评估中时显示“评估中（已测 X 个知识点）”；薄弱列表严格取 `masteryLevel === 'weak'`。
+- `src/pages/SubjectDiagnostic.tsx`：报告页区分“本次抽测”与“已学待测”，评分条对无结论节点显示“已学待测 / 评估中”而非百分制。
+- `src/pages/DailyPlan.tsx`：薄弱点筛选改为按等级；同步修正“打卡加分”的旧口径 —— 掌握度只由作答证据派生，打卡仅记录学习动作（`toggleStudyTask` 不再直接加减分数）。
+
+### 12.3 模块 B：全场景自动保存、后台生成防丢题与幂等计分（完成）
+
+- `src/lib/storage.ts`：新增 `ActiveQuizDraft`、`ActiveDiagnosticDraft`（含已提交报告，刷新后可继续查看且不会重复提交）、`PendingAIJob`、`QuizQuestionDraftState`；按 `accountId + 学科(子方向)` 严格隔离读写；`recoverInterruptedJobs()` 启动时把残留 `running` 一律转为 `interrupted`；`removeAccountDrafts()` 删除账号时同步清理草稿与残留任务。大图只存 `mediaKey`（IndexedDB），LocalStorage 中不出现 Base64。
+- `src/types/study.ts` 新增 `QuizHistoryRecord` / `QuizHistoryAnswer`（含题目、作答、逐行批改结果），每个账号最多保留最近 10 组。
+- `src/store/AppContext.tsx`：
+  - 新增 `recordAttempt(attempt)`，以 `attemptId` 做内存索引 + 状态双层去重，返回 `{ added, node }`；`applyQuizOutcome` 保留为兼容签名并内部转发；
+  - 新增 `startAdaptiveQuiz` / `startDiagnosticQuiz`：先写 `running` 任务，再在 Provider 中异步生成，成功后做结构校验（题目非空、题干与解析非空、选项 >= 2、正确下标合法）才写入草稿并清除任务；失败写 `failed` 与中文原因；
+  - 新增草稿 / 任务 / 历史练习的读取与写入 API、`clearQuizDraft`（同时清理未被错题本引用的草稿手写图）、`quizFocusMode`。
+- `src/lib/snapshot.ts`：快照补齐 `attempts` 与 `quizHistory`；新增 `dedupeAttempts` 与 `normalizeEvidence`，云端 / 导入档案统一按 `attemptId` 去重后重算 `knowledgeByKey`；`FORBIDDEN_FIELDS` 与 `mergeAiPreferencesKeepKeys` 未改动，Key 不上云红线保持不变。
+- `src/pages/QuizMe.tsx`：改为草稿驱动 —— 出题配置、题目、当前题号、逐题作答与批改结果、每题唯一 `attemptId` 全部落草稿；生成中切页不中断，返回后可见结果；残留任务展示“上次生成因退出未完成”并可一键重试；放弃 / 重新出题二次确认并提示额度影响；全部完成自动归档进历史练习，支持离线免费回看与删除。
+- `src/pages/SubjectDiagnostic.tsx`：4 步进度、问卷、已选章节、5 道题与作答全部落草稿；生成走 AppContext 后台任务；提交后仅在抽中知识点计分，报告存入草稿避免重复提交；重新测水平有二次确认。
+- `src/components/HandwritingPad.tsx`：新增 `initialImage` 属性，草稿中的手写图可作为底层位图恢复继续编辑并参与导出。
+
+### 12.4 模块 C：四态首页、排版对比度、去黑话与 UI 细节（完成）
+
+- `src/pages/Overview.tsx` 重写：删除公式渲染预览卡；问候语按时段生成、昵称只出现一次；第一屏按优先级渲染四态主任务卡（未完成练习 / 测评 → 今日待办与到期复习 → 今日已完成 → 首次使用三步引导），全部读取真实数据；到期复习提醒独立橙色提示条。
+- `src/index.css`：`--color-text-muted` 调深为 `#475569`、`--color-text-subtle` 调深为 `#64748b`；新增 `--color-math / --color-finance / --color-english / --color-paper`；`--text-xs/sm/base/lg` 字号与行高整体上调（正文 16px、行高 1.6，最小文字 13px）。
+- 去黑话：导航改为“选学科测水平 / 考考我 / 设置与 AI 服务”；日常页面把“定向摸底”改为“测测我的水平”、“掌握度画像”改为“我的学习情况”、“针对薄弱点智能出题”改为“专练我的薄弱点”，错题与手写页不再向学生裸露 `IndexedDB`、`Qwen-VL`、`LaTeX`、`DeepSeek`、`Mock` 等名词（统一为“AI 图片识别 / 演示批改（示例数据）/ 本地存储 / 数学公式”）。
+- `src/pages/Settings.tsx` 分层：常用保留账号资料、AI 运行来源与通行码、云端账号同步、多端安装；API Key 表单、自定义云端服务器、离线备份、安全说明与本地数据维护收进默认折叠的“高级设置”。
+- `src/components/layout/AppLayout.tsx`：为滚动容器 `<main>` 绑定 `ref`，路由切换复位到顶部；专注模式下隐藏 Sidebar / TopBar / BottomNav。
+- 选中态：学科卡、章节项、出题模式 / 难度 / 题型、选择题选项统一补齐勾选图标、浅色底与 2px 高亮边框。
+- `src/pages/Mistakes.tsx`：图片灯箱支持放大、缩小、重置 100%、鼠标滚轮缩放、`Esc` 或点击遮罩关闭。
+- QuizMe 恢复草稿时自动滚动定位到上次停留题目。
+
+### 12.5 模块 D：专注答题模式（完成）
+
+- 出题成功后功能介绍与配置表单自动折叠为一行紧凑信息条（学科、范围、难度、完成进度 + 调整配置 / 重新出题 / 进入专注）。
+- 专注顶栏：第 X / Y 题、进度条、纯白 ↔ 暖米白（`#FAF8F3`）纸底切换、退出专注（`Esc`）。
+- 专注模式仅单题聚焦展示，底部固定操作栏“上一题 / 提交或查看解析 / 下一题”；离开 `/quiz` 或卸载自动复位，绝不影响其他页面导航；未提供任何深色模式。
+
+### 12.6 自检日志（零容忍项）
+
+| 项目 | 命令 | 结果 |
+| --- | --- | --- |
+| TypeScript | `ELECTRON_RUN_AS_NODE=1 electron.exe typescript/bin/tsc -b` | 退出码 0，0 error |
+| Lint | `oxlint` | 0 error / 0 warning（49 个文件，116 条规则） |
+| 构建 | `vite build` | 通过，无 >500 kB chunk 告警（最大 `index` 325.78 kB、`vendor-katex` 259.03 kB、`vendor-react` 247.46 kB） |
+
+### 12.7 核心算法与边界实测（临时校验脚本，跑完已删除）
+
+用 Vite SSR 打包 `src/lib/mastery.ts` 与 `src/lib/diagnostic.ts` 后以 Electron 自带 Node 运行，共 26 项断言全部通过，关键结果：
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 基础题独立全对 3 题 | 78 分、`basic`（非 100、非 mastered） |
+| 仅答对 1 题 | `evaluating`、`isWeak = false`、整体均分 `null`（不显示误导低分） |
+| 进阶题独立全对 3 题 | 90 分、`mastered` |
+| 提示后答对 3 题 | 77 分、`basic` |
+| 最近连续 2 次答错 | `weak`（答对 1 题绝不判薄弱） |
+| 5 道摸底提交 | 仅 5 个被抽中节点 `evidenceCount >= 1`，其余已学节点仍为待测评 0 分非薄弱 |
+| 10 天未练习 / 30 天后重算 | 分数保持 90 不衰减、等级仍为 `mastered`、`reviewUrgency = urgent` |
+| 同一 `attemptId` 重复 | `evidenceCount = 1`，不重复计分 |
+| 旧快照（无 attempts、有历史 82 分） | 不崩溃、保留展示、给出展示等级 |
+| 复习紧迫度分段 | 无记录 normal / 3 天 upcoming / 5 天 recommended / 30 天 urgent |
+| 跨天两次独立答对 | `isStableMastered = true` |
+
+### 12.8 八个持久化与防呆场景核对
+
+| 场景 | 实现方式 | 结论 |
+| --- | --- | --- |
+| 切换页面保持原题与已作答 | 题组、作答、当前题号全部写 `ActiveQuizDraft`，Provider 持有并写入 LocalStorage | 通过 |
+| 刷新 / 重启恢复草稿与摸底进度 | Provider 初始化读取草稿；手写图经 `mediaKey` 从 IndexedDB 还原；恢复后自动定位上次题目 | 通过 |
+| 残留 running 任务重启 | `recoverInterruptedJobs()` 启动转 `interrupted`，页面展示“上次生成因退出未完成”+ 重试 / 忽略 | 通过 |
+| 切换学科草稿独立 | 草稿键为 `accountId::subjectId(:direction)` | 通过 |
+| 切换账号草稿与历史隔离 | 同上 + `quizHistory` 归属各账号 `AccountStudyData`；删除账号清理其草稿 | 通过 |
+| 生成中切到首页再回来 | 生成在 AppProvider 内继续，完成后写草稿并清除任务，不重复耗额 | 通过 |
+| 已批改题目重新打开 | 作答状态与 `attemptId` 落草稿，`recordAttempt` 双层去重 | 通过 |
+| 放弃 / 重新出题 / 重新测水平 | 二次确认弹窗提示未完成题数与额度影响，确认后清草稿并清理未被错题本引用的手写图 | 通过 |
+| 历史练习离线回看 | 全部完成自动归档（最多 10 组），支持查看原题、答案、解析与删除，0 AI 消耗 | 通过 |
+
+### 12.9 界面冒烟验证（浏览器实测）
+
+- `/overview`：四态主任务卡正常渲染，显示“第 3 天 · 薄弱点专项练习”、60 分钟与打卡控件，以及“已有 9 天未复习”的到期提醒。
+- `/quiz`：出题成功后配置区自动折叠为一行紧凑信息条（学科 / 模式 / 难度 / 已完成 0 / 3 题 + 调整配置 / 重新出题 / 进入专注答题），第 1 题公式正常渲染。
+- 专注模式：左侧导航、顶栏与底部导航全部隐藏，右上出现“退出专注（Esc）”，仅保留单题与固定操作栏。
+
+### 12.10 合规核对与未做事项
+
+- 全仓库源码与本次文档无直角引号；未硬编码任何 Key；未引入 `pdfjs-dist`；未修改 `docs/supabase_schema.sql`。
+- 未实现 V1.2 / V1.2.1 功能（掌握地图、知识点级精确勾选、学习特征摘要、AI 分层引导、错因分类再练、间隔复习任务流、考试倒计时、讲义直出 3 题、争议题纠错 UI、7 天示例档案重塑、全局深色模式），仅按要求在 `AttemptRecord` 预留 `disputed?` 与 `errorType?`。
+- 本阶段按任务单要求未重打 Windows `.exe` 安装包，`release/` 仍不参与 Git 提交。
+
+### 12.11 变更文件清单
+
+| 类型 | 文件 |
+| --- | --- |
+| 新增 | `src/lib/mastery.ts` |
+| 修改（类型 / 数据） | `src/types/study.ts`、`src/data/demo.ts`、`src/lib/diagnostic.ts`、`src/lib/storage.ts`、`src/lib/snapshot.ts` |
+| 修改（状态） | `src/store/appContext.ts`、`src/store/AppContext.tsx` |
+| 修改（页面 / 布局 / 样式） | `src/pages/Overview.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/QuizMe.tsx`、`src/pages/DailyPlan.tsx`、`src/pages/Mistakes.tsx`、`src/pages/Settings.tsx`、`src/components/layout/AppLayout.tsx`、`src/components/layout/navConfig.ts`、`src/components/HandwritingPad.tsx`、`src/index.css` |
+| 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md` |
+
 

@@ -1,7 +1,10 @@
 import { getAllKnowledge, getChapters } from '@/data/curriculum'
+import { recomputeKnowledgeNodes } from '@/lib/mastery'
 import type {
+  AttemptRecord,
   EnglishDirection,
   KnowledgeNode,
+  QuizDifficulty,
   StudyPlan,
   StudyTask,
   SubjectId,
@@ -17,25 +20,77 @@ function hash01(str: string): number {
   return ((h >>> 0) % 1000) / 1000
 }
 
-/** 为游客模式生成某学科（可选子方向）的示例掌握度画像（确定性） */
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 为游客模式生成某学科（可选子方向）的示例掌握度画像（确定性）。
+ * V1.1 起改为“示例作答证据 + 五态派生”，天然呈现熟练掌握 / 基本掌握 /
+ * 需要加强 / 正在评估 / 待测评，并附带 1~2 个到期复习提醒。
+ */
 export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirection): KnowledgeNode[] {
   const nodes = getAllKnowledge(subjectId, direction)
-  return nodes.map((k) => {
-    const score = Math.round(35 + hash01(k.id) * 60) // 35 - 95
-    return {
-      ...k,
-      isLearned: true,
-      masteryScore: score,
-      isWeak: score < 60,
-    }
-  })
-}
+  const now = Date.now()
+  const baseNodes: KnowledgeNode[] = nodes.map((node) => ({
+    ...node,
+    isLearned: true,
+    masteryScore: 0,
+    isWeak: false,
+    masteryLevel: 'unassessed',
+    evidenceCount: 0,
+  }))
 
-/** 计算某学科的整体掌握度均值 */
-export function getOverallMastery(nodes: KnowledgeNode[]): number {
-  if (nodes.length === 0) return 0
-  const sum = nodes.reduce((acc, n) => acc + n.masteryScore, 0)
-  return Math.round(sum / nodes.length)
+  const attempts: AttemptRecord[] = []
+  const push = (
+    knowledgeId: string,
+    daysAgo: number,
+    difficulty: QuizDifficulty,
+    correct: boolean,
+    usedHint = false,
+  ) => {
+    attempts.push({
+      attemptId: `demo_${knowledgeId}_${daysAgo}_${difficulty}_${correct ? 'c' : 'w'}`,
+      subjectId,
+      direction,
+      knowledgeId,
+      difficulty,
+      correct,
+      usedHint,
+      source: 'quiz',
+      createdAt: new Date(now - daysAgo * DAY_MS).toISOString(),
+    })
+  }
+
+  nodes.forEach((node, index) => {
+    const bucket = Math.floor(hash01(node.id) * 10) // 0~9
+    if (bucket <= 2) {
+      // 熟练掌握：进阶题独立答对；隔天复习形成稳定掌握徽章
+      if (index % 2 === 0) {
+        push(node.id, 7, 'intermediate', true)
+        push(node.id, 5, 'basic', true)
+        push(node.id, 3, 'challenge', true)
+      } else {
+        push(node.id, 16, 'intermediate', true)
+        push(node.id, 12, 'basic', true)
+        push(node.id, 9, 'challenge', true)
+      }
+    } else if (bucket <= 5) {
+      // 基本掌握：仅基础题独立答对
+      push(node.id, 3, 'basic', true)
+      push(node.id, 2, 'basic', true)
+      push(node.id, 1, 'basic', true)
+    } else if (bucket <= 7) {
+      // 需要加强：最近两次作答遇阻
+      push(node.id, 6, 'intermediate', false)
+      push(node.id, 4, 'basic', true)
+      push(node.id, 2, 'basic', false)
+    } else if (bucket === 8) {
+      // 正在评估：仅 1 次有效作答
+      push(node.id, 1, 'basic', true)
+    }
+    // bucket === 9：待测评，无任何作答证据
+  })
+
+  return recomputeKnowledgeNodes(baseNodes, attempts, { now: new Date(now) })
 }
 
 /** 为游客模式生成示例每日课表（7 天） */

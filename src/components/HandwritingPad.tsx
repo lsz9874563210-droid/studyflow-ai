@@ -40,6 +40,8 @@ export interface HandwritingPadHandle {
 export interface HandwritingPadProps {
   /** 按学科生成的一键示例手写推导文本 */
   sampleLines: string[]
+  /** 从草稿恢复的已保存手写图（DataURL），作为底层笔迹参与导出 */
+  initialImage?: string
 }
 
 interface Point {
@@ -157,15 +159,19 @@ function drawScene(
   strokes: Stroke[],
   sample: string[],
   extra?: Stroke | null,
+  restored?: HTMLImageElement | null,
 ): void {
   ctx.clearRect(0, 0, width, height)
+  if (restored) {
+    ctx.drawImage(restored, 0, 0, width, height)
+  }
   drawSample(ctx, width, sample)
   for (const stroke of strokes) drawStroke(ctx, stroke)
   if (extra) drawStroke(ctx, extra)
 }
 
 export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadProps>(
-  function HandwritingPad({ sampleLines }, ref) {
+  function HandwritingPad({ sampleLines, initialImage }, ref) {
     const wrapperRef = useRef<HTMLDivElement>(null)
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const sizeRef = useRef({ width: 0, height: 0 })
@@ -174,6 +180,8 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
     const currentStrokeRef = useRef<Stroke | null>(null)
     const drawingRef = useRef(false)
     const pointerIdRef = useRef<number | null>(null)
+    /** 从草稿恢复的手写图，作为底层位图参与显示与导出 */
+    const restoredRef = useRef<HTMLImageElement | null>(null)
 
     const [pad, setPad] = useState<{ strokes: Stroke[]; redo: Stroke[] }>({
       strokes: [],
@@ -216,8 +224,29 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
         padRef.current.strokes,
         sampleRef.current,
         currentStrokeRef.current,
+        restoredRef.current,
       )
     }, [])
+
+    /* 恢复草稿中的手写图（作为底层位图，继续可编辑） */
+    useEffect(() => {
+      if (!initialImage) {
+        restoredRef.current = null
+        redraw()
+        return
+      }
+      let cancelled = false
+      const image = new Image()
+      image.onload = () => {
+        if (cancelled) return
+        restoredRef.current = image
+        redraw()
+      }
+      image.src = initialImage
+      return () => {
+        cancelled = true
+      }
+    }, [initialImage, redraw])
 
     /* 画布尺寸与 DPR 缩放 */
     useEffect(() => {
@@ -370,6 +399,7 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
     const clearAll = () => {
       setPad({ strokes: [], redo: [] })
       setSample([])
+      restoredRef.current = null
       currentStrokeRef.current = null
     }
 
@@ -388,7 +418,15 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
       const inkCtx = inkLayer.getContext('2d')
       if (!inkCtx) return ''
       inkCtx.scale(scale, scale)
-      drawScene(inkCtx, width, canvasHeight, padRef.current.strokes, sampleRef.current)
+      drawScene(
+        inkCtx,
+        width,
+        canvasHeight,
+        padRef.current.strokes,
+        sampleRef.current,
+        null,
+        restoredRef.current,
+      )
 
       const output = document.createElement('canvas')
       output.width = inkLayer.width
@@ -412,7 +450,10 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
 
     useImperativeHandle(ref, () => ({
       exportPngDataUrl,
-      hasInk: () => padRef.current.strokes.length > 0 || sampleRef.current.length > 0,
+      hasInk: () =>
+        padRef.current.strokes.length > 0 ||
+        sampleRef.current.length > 0 ||
+        restoredRef.current !== null,
       clear: clearAll,
     }))
 

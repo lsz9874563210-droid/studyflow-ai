@@ -18,15 +18,15 @@ export interface NavItem {
 
 export const MAIN_NAV: NavItem[] = [
   { path: '/overview', label: '学习概览', icon: LayoutDashboard },
-  { path: '/subject', label: '学科与摸底', icon: BookOpenCheck },
+  { path: '/subject', label: '选学科测水平', icon: BookOpenCheck },
   { path: '/plan', label: '每日课表', icon: CalendarDays },
   { path: '/mistakes', label: '错题与课堂总结', icon: FileText },
-  { path: '/quiz', label: '出题考考我', icon: PenLine },
+  { path: '/quiz', label: '考考我', icon: PenLine },
 ]
 
 export const SETTINGS_NAV: NavItem = {
   path: '/settings',
-  label: '设置与模型配置',
+  label: '设置与 AI 服务',
   icon: Settings,
   isSettings: true,
 }

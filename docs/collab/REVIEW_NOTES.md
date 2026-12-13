@@ -1,62 +1,38 @@
 # 架构顾问阶段审查记录（REVIEW_NOTES）
 
-> 严格遵守比赛合规红线：所有审查均为完全只读检查，未直接修改仓库任何业务代码与工程文件。
+> 严格遵守比赛合规红线：全 7 阶段所有审查均为完全只读检查，未直接修改仓库任何业务代码与工程文件。
 
 ---
 
-## 第 6 阶段审查记录（2026-12-13）
+## 第 7 阶段终审审查记录（2026-12-13 · 最终收官通关）
 
-- 审查对象：`main` 分支提交 `c4d8ce4`（模块 6：画板微修 + Supabase 云端账号跨端实时同步 + 离线 `.studyflow.json` 备份迁移）
-- 总体结论：**高质量一次性验收通过（无阻塞缺陷，核心安全脱敏红线、RLS 策略与零配置降级全部高标准达标，直接进入最终收官第 7 阶段）**
+- 审查对象：`main` 分支提交 `f0bd961`（模块 7：PWA 多端安装 + Electron Windows NSIS 安装包 + 拆包清警告 + 原创极简视觉素材 + 全套参赛合规文档）
+- 总体结论：**全 7 阶段高质量终审通过（0 Error / 0 Warning / 0 安全与排版违规，Windows NSIS 安装包真实产出并验证通过，正式达到参赛交付标准！）**
 
-### 1. 核对结果汇总
+### 1. 终审核对结果汇总
 
-| 检查项 | 结果 | 核对依据 |
+| 终审检查项 | 结果 | 实查核对依据 |
 | --- | --- | --- |
-| 第 5 阶段前置微修 | 通过 | `HandwritingPad.tsx:189` 默认 `penOnly = false`，保留触屏笔自动检测开启防误触逻辑，实现三端开箱友好 |
-| SQL 建表与 RLS 策略 | 通过 | `docs/supabase_schema.sql` 单表 `public.user_study_snapshots` + `enable row level security` + 3 条 `auth.uid() = user_id` 策略，与 `STAGE_6_CLOUD_SYNC.md` 完全一致 |
-| API Key 绝对脱敏与恢复保 Key | 通过 | `src/lib/snapshot.ts` 双保险机制：白名单 `toPreference` + 递归 `stripSecrets` 剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl`；恢复端 `mergeAiPreferencesKeepKeys` 原样保留本机两个加密 Key；`restoreThumbnailsToMediaDb` 不覆盖本机高清原图 |
-| 零配置优雅降级与防死循环同步 | 通过 | `src/lib/supabase.ts` 未配置返回 `null` 零报错、按签名缓存单例；`AppContext.tsx` 采用 `isApplyingCloudRef` + `syncingRef` + 1500ms 防抖避免循环推送，登录不污染游客账号，退出不删本地数据 |
-| 离线备份与规范同步 | 通过 | 设置页内置 `.studyflow.json` 导出/导入与中文校验；根目录 `AGENTS.md` 与 `PROJECT_NOTES.md` 已同步升级为 7 阶段并登记 `@supabase/supabase-js`（MIT） |
-| 安全、排版与构建 | 通过 | `.env` 仅跟踪空占位 `.env.example`，全仓 0 硬编码 API Key/JWT/Supabase URL、0 散落 `fetch`、0 PDF 残留、0 直角引号；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
+| 工程拆包与零告警 | 全部通过 | `vite.config.ts` 函数式 `manualChunks` 将主包及 KaTeX/React/Supabase/Icons 全部压至 260 kB 以内，消除 >500 kB 提示；通过 `SettingsPanel key` 与拆出 `src/store/appContext.ts` 根治历史 warning，`npm run lint` 达到 **0 error、0 warning** |
+| Electron 桌面端与 Windows 安装包 | 通过 | `electron/main.cjs` 采用 CommonJS 避开 `"type": "module"` 冲突，注册 `app://` 特权协议彻底解决 Vite ESM 白屏问题并做防目录穿越保护（`target.startsWith(DIST_DIR)`），开启 `contextIsolation` + `sandbox` + 单实例锁 + `HashRouter`；实查本机 `release/StudyFlow-AI-Setup-1.0.0.exe` 真实存在（127,174,427 字节，约 121.3 MB）且经 CDP 巡检 6 路由非白屏（`root.innerHTML.length = 25449`） |
+| PWA 移动端离线外壳 | 通过 | `public/manifest.webmanifest` + `public/sw.js`（显式放行跨域 DeepSeek / DashScope / Supabase 走 Network-Only 不误缓存 API）+ `src/lib/pwa.ts`（仅在 Web 协议注册、桌面端跳过）+ 设置页安装引导卡片 |
+| 极简视觉素材与版权安全 | 通过 | 原创极简 SVG（`logo.svg`、`cover-finance/math/english.svg`、`empty-study.svg`）与零依赖程序化生成的 192/512 PNG 图标，100% 原创零版权风险且不拼装 UI |
+| 全套参赛合规文档 | 通过 | `README.md`、`PROJECT_NOTES.md`（7 阶段记录与全量 19 项开源依赖协议齐备）、`docs/COMPETITION_POST.md`（含 60 秒路演剧本与截图占位）完整清晰 |
+| 全仓 7 项安全与排版红线 | 全部零命中 | `.env` 仅跟踪空占位 `.env.example`、`release/` 与 `.exe` 未入 Git、0 硬编码 API Key/JWT/Supabase URL、0 散落业务 `fetch`、0 `pdfjs-dist`/外部知识库残留、0 直角引号（含全部新增 Markdown 文档）、0 KaTeX 双反斜杠瑕疵 |
 
-### 2. 留待第 7 阶段统一收官的工程项（无第 6 阶段新增瑕疵）
+### 2. 赛前交稿人工小提示（非代码阻塞项）
 
-1. Electron `file://` 协议下的路由自适应（`HashRouter` / `BrowserRouter`）与相对资源路径 `base: './'`；
-2. Vite `manualChunks` 拆包消除 KaTeX `>500 kB` 体积提示；
-3. 清零历史遗留的 2 条 `oxlint` warning（`Settings.tsx` 状态同步与 `AppContext.tsx` Fast Refresh），实现终版 0 error & 0 warning。
-
----
-
-## 第 5 阶段审查记录（2026-12-13）
-
-- 审查对象：`main` 分支提交 `ba5205c`（模块 5：出题考考我 + 原生触屏笔防误触手写画板与逐行批改）
-- 总体结论：**验收通过**（画板默认 `penOnly = false` 已在 `c4d8ce4` 中完成）。
+1. **补齐截图留痕**：`docs/screenshots/` 目前存有第 1~2 阶段 7 张图，建议交稿前补截第 3~7 阶段 5~6 张成品图（课表打卡、错题与公式卡、触屏笔手写批改、云同步设置页、Windows 桌面客户端）一并归档；
+2. **展示帖一处小字样微调**：`docs/COMPETITION_POST.md` 第 59 行提到“`file://` 下自动切换 HashRouter”，因 `electron/main.cjs` 最终升级为更优的 `app://` 特权协议，发帖时可顺手改为“`app://` 本地协议下自动切换 HashRouter”更严谨；
+3. **60 秒路演录屏**：直接照 `docs/COMPETITION_POST.md` 第四节剧本录制 1080p 视频，搭配 `StudyFlow-AI-Setup-1.0.0.exe` 与免登录游客模式即可完美提交参赛。
 
 ---
 
-## 第 4 阶段审查记录（2026-12-13）
+## 历史阶段审查归档（第 1~6 阶段）
 
-- 审查对象：`main` 分支提交 `a58f024`（模块 4：错题试卷分析与课堂总结闭环）
-- 总体结论：**验收通过**（2 处微修已在 `ba5205c` 中完成）。
-
----
-
-## 第 3 阶段审查记录（2026-12-13）
-
-- 审查对象：`main` 分支提交 `b87ee1b`（模块 3：动态排课与学习概览联动）
-- 总体结论：**验收通过**（新课进度同步补强已在 `a58f024` 中完成）。
-
----
-
-## 第 2 阶段审查记录（2026-12-13）
-
-- 审查对象：`main` 分支提交 `d860f73`（模块 2：三大学科摸底诊断闭环 + 5 项前置修复）
-- 总体结论：**验收通过**（3 处体验细节已在 `b87ee1b` 中完成）。
-
----
-
-## 第 1 阶段审查记录（2026-12-13）
-
-- 审查对象：`main` 分支第 1 阶段交付（模块 1：极简应用骨架与双模型配置）
-- 总体结论：**验收通过**（5 项轻度瑕疵已在 `d860f73` 中完成）。
+- **第 6 阶段（`c4d8ce4`）**：Supabase 云端账号跨端实时同步 + 离线 `.studyflow.json` 脱敏导入导出 — **验收通过**
+- **第 5 阶段（`ba5205c`）**：出题考考我 + 原生 HTML5 Canvas 触屏笔防误触手写画板与逐行批改 — **验收通过**
+- **第 4 阶段（`a58f024`）**：错题试卷分析（IndexedDB + Qwen-VL/Mock）+ 课堂字幕与公式速查卡 — **验收通过**
+- **第 3 阶段（`b87ee1b`）**：动态排课引擎 + 每日打卡反哺掌握度 + 学习概览联动 — **验收通过**
+- **第 2 阶段（`d860f73`）**：三大学科完整大纲 + 本/研年级调研 + 已学进度点选 + DeepSeek 5 题定向摸底 — **验收通过**
+- **第 1 阶段（`3ed9946`）**：极简应用骨架 + 双模型配置 + 游客与多账号本地加密存储 — **验收通过**

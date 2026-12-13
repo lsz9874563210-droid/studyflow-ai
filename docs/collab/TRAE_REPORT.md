@@ -686,12 +686,12 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 
 ### 15.5 修复项 4：路演通行码全站展示
 
-- `src/lib/publicQuota.ts` 的 `useAiRunSource` 返回值新增 `passcodeUnlocked` 字段；公共通道解锁时 label 改为「通行码已解锁 · 无限次使用」、detail 改为「不消耗公共免费额度」。
-- `src/components/layout/TopBar.tsx`：桌面徽标解锁时使用醒目 accent 正向样式；移动端修正写死余量的 Bug，解锁时展示「无限次」。
-- `src/components/QuotaHint.tsx`：`QuotaCostHint` 解锁时展示「通行码已解锁 · 无限次使用（不消耗公共额度）」且不依赖额度加载状态；`QuotaExhaustedBanner` 解锁时直接隐藏。
-- `src/components/AiTutorDrawer.tsx`：解锁时输入区提示改为「通行码已解锁 · 无限次对话（不消耗公共额度）」，`publicChannel` 判断纳入 passcode，剩余 0 也可正常发问。
+- `src/lib/publicQuota.ts` 的 `useAiRunSource` 返回值新增 `passcodeUnlocked` 字段；公共通道解锁时 label 改为“通行码已解锁 · 无限次使用”、detail 改为“不消耗公共免费额度”。
+- `src/components/layout/TopBar.tsx`：桌面徽标解锁时使用醒目 accent 正向样式；移动端修正写死余量的 Bug，解锁时展示“无限次”。
+- `src/components/QuotaHint.tsx`：`QuotaCostHint` 解锁时展示“通行码已解锁 · 无限次使用（不消耗公共额度）”且不依赖额度加载状态；`QuotaExhaustedBanner` 解锁时直接隐藏。
+- `src/components/AiTutorDrawer.tsx`：解锁时输入区提示改为“通行码已解锁 · 无限次对话（不消耗公共额度）”，`publicChannel` 判断纳入 passcode，剩余 0 也可正常发问。
 - 4 处成功提示文案：`DailyPlan` / `Mistakes` / `SubjectDiagnostic` / `AppContext` 在通行码解锁时同步切换为不消耗公共额度的表述。
-- `src/pages/Settings.tsx`：识图说明在解锁时改为「通行码已解锁，文本与识图均无限次使用，不消耗公共额度」，`visionPublicReady` 纳入 passcode。
+- `src/pages/Settings.tsx`：识图说明在解锁时改为“通行码已解锁，文本与识图均无限次使用，不消耗公共额度”，`visionPublicReady` 纳入 passcode。
 
 ### 15.6 自检与验证
 

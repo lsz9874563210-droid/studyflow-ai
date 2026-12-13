@@ -618,7 +618,7 @@
 
 ### 7.1 阶段目标
 
-按 `docs/collab/NEXT_TASK.md`（提交 9e2b573）落地四项热修，不写单一学科特判，让高等数学 / 金融学 / 英语（CET-4 / CET-6 / IELTS）统一受益：代理防截断、AI 排课通用自愈、4 条 AI 链路容错、路演通行码全站明确展示「无限次使用 / 不消耗公共额度」。
+按 `docs/collab/NEXT_TASK.md`（提交 9e2b573）落地四项热修，不写单一学科特判，让高等数学 / 金融学 / 英语（CET-4 / CET-6 / IELTS）统一受益：代理防截断、AI 排课通用自愈、4 条 AI 链路容错、路演通行码全站明确展示“无限次使用 / 不消耗公共额度”。
 
 ### 7.2 完成内容
 
@@ -627,14 +627,14 @@
 | 代理防截断 | `functions/api/ai-proxy.ts` 与 `api/ai-proxy.ts` 的 deepseek `maxTokens` 升至 4096；`generateStudyPlan` 传 4096、`generateDiagnosticQuiz` 传 3072 |
 | AI 排课自愈 | `planner.ts` 导出 effective 有效参数配平与兜底 helper；`buildStudyPlanPrompt` 同步 examDate / fastMode / weeklyMinutes（含 7 天全 0 防呆），零薄弱禁 review、全已学禁 new_chapter；`normalizeStudyTasks` 容错降级清洗不抛错、每日时长配平、缺天局部补全；`DailyPlan` 切学科 / 切英语子方向清空旧报错 |
 | AI 链路容错 | 新增 `parseChoiceAnswerIndex` 兼容数字与字母答案；考考我知识点模糊匹配与轮询保底；摸底 / 考考我保留合法 AI 真题并局部补齐缺题；错题识图 knowledgeId 模糊匹配与首项保底；短课堂总结 outline ≥1 放行并自动补标题与高频考点 |
-| 通行码展示 | 升级 `useAiRunSource`、`TopBar`（修复移动端写死余量 Bug）、`QuotaCostHint` / `QuotaExhaustedBanner`、`AiTutorDrawer`、`Settings`，以及 `DailyPlan` / `Mistakes` / `SubjectDiagnostic` / `AppContext` 4 处成功提示文案，全站明确「无限次使用 / 不消耗公共额度」 |
+| 通行码展示 | 升级 `useAiRunSource`、`TopBar`（修复移动端写死余量 Bug）、`QuotaCostHint` / `QuotaExhaustedBanner`、`AiTutorDrawer`、`Settings`，以及 `DailyPlan` / `Mistakes` / `SubjectDiagnostic` / `AppContext` 4 处成功提示文案，全站明确“无限次使用 / 不消耗公共额度” |
 
 ### 7.3 关键问题与解决
 
 - 服务端代理 `maxTokens=2048` 会把超过 2048 的排课 JSON 拦腰截断，导致前端 `JSON.parse` 失败并整组回退本地引擎；已将 deepseek 上限统一提到 4096，前后端对齐。
 - AI 返回的排课任务常夹带非薄弱 review / 非未学 new_chapter / 越界 dayIndex，原归一化抛错即回退；改为逐项降级清洗与单天兜底，仅在无可解析有效任务时才整体回退，最大化保留 AI 成果。
 - 模型常把选择题答案返回为 `"B"` 而非数字下标，旧解析直接判为非法；`parseChoiceAnswerIndex` 统一兼容数字、字母、前缀与完整选项文本。
-- 移动端顶栏徽标在通行码解锁时仍写死展示剩余次数，造成「明明解锁却显示 0 次」的误导；已修复为解锁时展示「无限次」。
+- 移动端顶栏徽标在通行码解锁时仍写死展示剩余次数，造成“明明解锁却显示 0 次”的误导；已修复为解锁时展示“无限次”。
 
 ### 7.4 自检结果
 

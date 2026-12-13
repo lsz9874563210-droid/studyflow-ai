@@ -425,6 +425,21 @@
 
 ---
 
+### 2026-12-13 · 第 7.2 阶段（云端账号体验降噪 + 满血版安装包）
+
+**主要改动**
+- `src/lib/supabase.ts`：配置来源优先级改为“设置页手动保存的自定义服务器 > 环境变量”，默认仍使用环境变量注入的内置官方云同步服务；清空保存即回落，`getSupabaseRuntimeConfig` 对外结构不变。
+- `src/pages/Settings.tsx`：已配置云端服务时，卡片主区域只保留“邮箱 + 密码”登录 / 注册表单；底部新增默认折叠的一行小字“高级选项：切换自定义 Supabase 服务器”，展开后提供 URL / Key 表单与“恢复内置官方服务”；未配置时仍平滑降级为仅本地模式。
+- 配置注入：本机 `.env.local` 提供 `VITE_PROXY_BASE_URL`、`VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`，由 `vite build` 自动读取；该文件被 `.gitignore` 第 17 行 `.env.*` 忽略，源码与文档均不含真实值。
+- 文档：`README.md` 第四节改写为“云端同步与环境变量”（内置官方云同步，仅需邮箱 + 密码）；`docs/COMPETITION_POST.md` 两处补充同一表述。
+
+**自检结果**
+- `tsc -b` 退出码 0；`oxlint` 0 warning / 0 error（48 文件）；`vite build` 成功，无 >500 kB chunk 告警。
+- 产物内已确认包含 Supabase URL、publishable key 与公共代理域名。
+- 安装包：`release/StudyFlow-AI-Setup-1.0.0.exe` 128,094,371 字节（122.16 MB），SHA256 `EB56D72AE5F133D36222FE5C37F7421F1823F5739EEE28FA0B757250C5F8A4CE`。
+
+---
+
 ## 二、第三方开源依赖清单
 
 > 版本为当前实际安装版本；开源协议以各包 `package.json` 声明为准。
@@ -504,7 +519,7 @@
 
 | 产物 | 路径 | 体积 |
 | --- | --- | --- |
-| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 122.2 MB（128,094,134 字节，第 7.1 阶段重打：新品牌图标 + 内置公共真 AI 通道地址） |
+| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 122.2 MB（128,094,371 字节，第 7.2 阶段满血版：新图标 + 公共真 AI 通道 + 官方云同步） |
 | 免安装目录版 | `release/win-unpacked/StudyFlow AI.exe` | 随目录分发 |
 
 ### 5.3 开发会话记录（交稿核对用）

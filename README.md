@@ -88,9 +88,13 @@ $env:ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-bu
 
 ---
 
-## 四、环境变量与云端同步（可选）
+## 四、云端同步与环境变量
 
-1. 复制 `.env.example` 为 `.env.local`，填入自己的 Supabase 项目信息：
+**在线版（studyflow-ai-9k4.pages.dev）与 Windows 桌面安装包均已内置官方免费云同步服务**：进入“设置与模型配置 → 云端账号与跨端同步”，直接输入**邮箱 + 密码**注册 / 登录，即可在电脑、平板、手机之间自动同步学习进度、掌握度画像、课表与错题，无需任何配置。免登录游客模式与离线 `.studyflow.json` 备份迁移仍然可用。
+
+如果你要换成自己搭建的 Supabase 项目（可选，属于高级用法）：
+
+1. 复制 `.env.example` 为 `.env.local`，填入自己的 Supabase 项目信息后重新构建：
 
 ```bash
 VITE_SUPABASE_URL=
@@ -98,8 +102,8 @@ VITE_SUPABASE_ANON_KEY=
 ```
 
 2. 在 Supabase 控制台的 SQL Editor 执行 `docs/supabase_schema.sql`，创建 `public.user_study_snapshots` 单表快照与 RLS 策略。
-3. 也可不改环境变量，直接在“设置与模型配置 → 云端账号与跨端同步”中填写 Project URL 与 Anon Key（仅保存在本机）。
-4. 未配置 Supabase 时，全站零报错降级为仅本地模式，游客模式与全部功能不受影响。
+3. 也可不改环境变量，直接在设置页云端卡片的「高级选项：切换自定义 Supabase 服务器」中填写 Project URL 与 Anon Key（仅保存在本机，可随时恢复内置官方服务）。
+4. 未配置任何云端服务时，全站零报错降级为仅本地模式，游客模式与全部功能不受影响。
 
 ---
 

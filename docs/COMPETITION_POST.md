@@ -53,7 +53,7 @@ StudyFlow AI 的答案是一条闭环：**只对你学过的内容摸底，按�
 - **前端**：React 19 + TypeScript + Vite 8，Tailwind CSS 极简浅色主题，Lucide 图标，KaTeX 公式。
 - **本地优先**：LocalStorage 存账号与配置，IndexedDB 存错题原图；零后端也能完整跑通全部模块。
 - **统一 AI 调用层**：所有大模型请求收口在 `src/services/aiClient.ts`，OpenAI 兼容协议；文本走 DeepSeek，视觉走阿里云百炼 Qwen-VL；未配置 Key 时自动降级为高质量本地演示，界面明确标注来源。
-- **云端同步**：Supabase 单表 JSONB 快照 + RLS，登录拉取、1.5 秒防抖推送、时间戳双向对比，`isApplyingCloudRef` 杜绝同步死循环。
+- **云端同步**：Supabase 单表 JSONB 快照 + RLS，登录拉取、1.5 秒防抖推送、时间戳双向对比，`isApplyingCloudRef` 杜绝同步死循环。**在线版与桌面安装包均已内置官方免费云同步服务，用户只需邮箱 + 密码注册登录即可跨设备自动同步，无需任何配置**；同时保留免登录游客模式与离线 `.studyflow.json` 备份迁移。
 - **脱敏双保险**：快照偏好字段白名单构造 + 递归剥离 `apiKey` / `encryptedApiKey` / 旧版图像字段；恢复时强制保留本机密文 Key。
 - **工程优化**：`manualChunks` 按依赖拆包，主包从 500 kB 以上降至约 260 kB；`oxlint` 0 error、0 warning。
 - **多端**：Electron 主进程 CommonJS + contextIsolation + sandbox；`app://` 本地协议下自动切换 HashRouter，双击打开零白屏；PWA 仅缓存应用外壳，模型接口与同步接口一律 Network-Only。
@@ -82,4 +82,4 @@ StudyFlow AI 的答案是一条闭环：**只对你学过的内容摸底，按�
 - **在线体验（推荐评委直接打开）**：<https://studyflow-ai-9k4.pages.dev>　Cloudflare Pages 自动部署，公共免费真 AI 通道已开启，路演 / 评委暗号可无限畅用
 - Web 本地体验：`npm install && npm run dev` 后访问 `http://localhost:5173`
 - 桌面体验：`npm run electron:build:win` 生成 Windows 安装包，或直接运行 `release/win-unpacked/StudyFlow AI.exe`（安装包默认接入上述公共真 AI 通道）
-- 免登录即可体验全部核心模块，无需任何 API Key 或云端账号
+- 免登录即可体验全部核心模块，无需任何 API Key；如需跨设备同步，在设置页用邮箱 + 密码注册即可（已内置官方云同步服务，无需配置）

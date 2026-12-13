@@ -124,7 +124,9 @@ function SettingsPanel() {
 
   // 云端账号（Supabase）
   const initialCloudCfg = getSupabaseRuntimeConfig()
+  const supabaseSource = getSupabaseRuntimeConfig().source
   const [cfOpen, setCfOpen] = useState(false)
+  const [supabaseAdvancedOpen, setSupabaseAdvancedOpen] = useState(false)
   const [supabaseUrl, setSupabaseUrl] = useState(initialCloudCfg.url)
   const [supabaseKey, setSupabaseKey] = useState(initialCloudCfg.anonKey)
   const [showSupabaseKey, setShowSupabaseKey] = useState(false)
@@ -263,6 +265,16 @@ function SettingsPanel() {
         ? '连接信息已保存至本机（仅保存在当前浏览器，不会上传或提交 Git）。'
         : '已保存，但连接仍不可用：URL 需以 http(s):// 开头，Anon Key 至少 20 位。',
     )
+    setTimeout(() => setCfSaved(null), 5000)
+  }
+
+  /** 清空本机自定义连接，回到环境变量内置的官方云同步服务 */
+  function resetCloudConnection() {
+    saveSupabaseRuntimeConfig('', '')
+    setSupabaseUrl(getSupabaseRuntimeConfig().url)
+    setSupabaseKey('')
+    refreshSupabaseConfig()
+    setCfSaved('已恢复内置官方云同步服务。')
     setTimeout(() => setCfSaved(null), 5000)
   }
 
@@ -747,7 +759,9 @@ function SettingsPanel() {
             </div>
             <div>
               <h3 className="font-semibold text-text">云端账号与跨端同步（Supabase）</h3>
-              <p className="text-xs text-text-muted">电脑排课、平板触屏笔批改等多设备之间自动同步学习数据</p>
+              <p className="text-xs text-text-muted">
+                用邮箱 + 密码登录后，电脑排课与平板批改之间自动同步；不登录也不影响本地使用
+              </p>
             </div>
           </div>
           <span
@@ -971,6 +985,63 @@ function SettingsPanel() {
           <div className="mt-3 flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
             <AlertCircle size={16} className="mt-0.5 shrink-0" />
             <span>{cloudError}</span>
+          </div>
+        )}
+
+        {cloudConfigured && (
+          <div className="mt-4 border-t border-border pt-3">
+            <button
+              type="button"
+              onClick={() => setSupabaseAdvancedOpen((value) => !value)}
+              className="inline-flex items-center gap-1 text-xs text-text-subtle transition-colors hover:text-text"
+            >
+              {supabaseAdvancedOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              高级选项：切换自定义 Supabase 服务器
+            </button>
+            {supabaseAdvancedOpen && (
+              <div className="mt-2 space-y-3 rounded-md border border-border bg-surface-2 p-3">
+                <p className="text-xs leading-relaxed text-text-muted">
+                  当前连接来源：
+                  {supabaseSource === 'env' ? '内置官方云同步服务（无需配置）' : '本机自定义服务器'}。
+                  一般无需修改；若你有自己的 Supabase 项目，可在此覆盖，保存后立即生效，清空并保存即恢复内置官方服务。
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="label">Project URL</label>
+                    <input
+                      className="input font-mono text-xs"
+                      placeholder="https://xxxx.supabase.co"
+                      value={supabaseUrl}
+                      onChange={(e) => setSupabaseUrl(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Anon / Publishable Key</label>
+                    <input
+                      type={showSupabaseKey ? 'text' : 'password'}
+                      className="input font-mono text-xs"
+                      placeholder="粘贴 Supabase 的 anon public key"
+                      value={supabaseKey}
+                      onChange={(e) => setSupabaseKey(e.target.value)}
+                      autoComplete="off"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={saveCloudConnection}>
+                    <Save size={13} /> 保存并切换
+                  </button>
+                  <button type="button" className="btn-ghost px-3 py-1.5 text-xs" onClick={resetCloudConnection}>
+                    <RefreshCw size={13} /> 恢复内置官方服务
+                  </button>
+                  {cfSaved && (
+                    <span className="inline-flex items-center gap-1 text-xs text-success">
+                      <Check size={12} /> {cfSaved}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

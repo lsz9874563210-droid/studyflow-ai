@@ -1,6 +1,7 @@
 /**
  * Supabase 客户端初始化与零配置优雅降级。
- * - 优先级：环境变量 VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY > 设置页手动填写（LocalStorage）。
+ * - 优先级：设置页手动保存的自定义服务器（LocalStorage）> 环境变量 VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY。
+ *   默认（未手动保存过）使用环境变量注入的内置官方云服务；清空保存即恢复内置官方服务。
  * - 未配置或凭据非法时 getSupabaseClient() 返回 null，绝不抛错，全站平滑降级为仅本地模式。
  * - 客户端按配置缓存单例，配置变更后自动重建，避免重复创建 GoTrue 实例告警。
  */
@@ -40,19 +41,19 @@ function isValidAnonKey(key: string): boolean {
   return key.trim().length >= 20
 }
 
-/** 读取当前生效的 Supabase 运行时配置（环境变量优先） */
+/** 读取当前生效的 Supabase 运行时配置（手动自定义优先，其次环境变量） */
 export function getSupabaseRuntimeConfig(): SupabaseRuntimeConfig {
-  const envUrl = normalizeUrl(import.meta.env.VITE_SUPABASE_URL ?? '')
-  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim()
-  if (isValidUrl(envUrl) && isValidAnonKey(envKey)) {
-    return { url: envUrl, anonKey: envKey, source: 'env' }
-  }
-
   const stored = loadJSON<StoredSupabaseConfig | null>(LS_SUPABASE_CFG, null)
   const localUrl = normalizeUrl(stored?.url ?? '')
   const localKey = (stored?.anonKey ?? '').trim()
   if (isValidUrl(localUrl) && isValidAnonKey(localKey)) {
     return { url: localUrl, anonKey: localKey, source: 'local' }
+  }
+
+  const envUrl = normalizeUrl(import.meta.env.VITE_SUPABASE_URL ?? '')
+  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim()
+  if (isValidUrl(envUrl) && isValidAnonKey(envKey)) {
+    return { url: envUrl, anonKey: envKey, source: 'env' }
   }
 
   return { url: localUrl || envUrl, anonKey: '', source: 'none' }

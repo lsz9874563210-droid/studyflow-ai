@@ -235,7 +235,11 @@ async function resolveChannel(provider: AiProvider, config: ModelConfig): Promis
   const snapshot = getPublicQuotaSnapshot()
   if (resolvePublicChannel(provider).available) return { kind: 'public' }
   // 服务端已开通公共体验，但今日额度耗尽 → 需要温和提示用户填入个人 Key
-  const exhausted = snapshot.channels[provider] && snapshot.quota[provider].remaining <= 0
+  // 通行码解锁态视为无限次，绝不判为耗尽
+  const exhausted =
+    snapshot.channels[provider] &&
+    !snapshot.passcodeUnlocked &&
+    snapshot.quota[provider].remaining <= 0
   return {
     kind: 'none',
     reason: exhausted

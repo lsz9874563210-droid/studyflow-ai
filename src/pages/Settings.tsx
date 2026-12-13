@@ -122,7 +122,10 @@ function SettingsPanel() {
   const quota = usePublicQuota()
   const [passcode, setPasscode] = useState(getDemoPasscode())
   const [passcodeOpen, setPasscodeOpen] = useState(false)
+  const [showPasscode, setShowPasscode] = useState(false)
   const [passcodeNotice, setPasscodeNotice] = useState<string | null>(null)
+  const [passcodeNoticeTone, setPasscodeNoticeTone] = useState<'success' | 'error' | 'info'>('info')
+  const [passcodeSaving, setPasscodeSaving] = useState(false)
 
   // 云端账号（Supabase）
   const initialCloudCfg = getSupabaseRuntimeConfig()
@@ -235,19 +238,44 @@ function SettingsPanel() {
 
   function modeText(mode: AiRunMode, remaining: number): string {
     if (mode === 'personal') return '个人 API 实时（不限次）'
-    if (mode === 'public') return `公共免费真 AI（今日余 ${remaining} 次）`
+    if (mode === 'public') {
+      return quota.passcodeUnlocked
+        ? '通行码已解锁 · 无限次使用（不消耗公共额度）'
+        : `公共免费真 AI（今日余 ${remaining} 次）`
+    }
     return '本地演示模式'
   }
 
-  function savePasscode() {
-    setDemoPasscode(passcode)
-    setPasscodeNotice(
-      passcode.trim()
-        ? '通行码已保存到本机，后续公共体验请求会携带校验。'
-        : '已清空通行码，将按普通访客额度计数。',
-    )
-    void refreshPublicQuota()
-    setTimeout(() => setPasscodeNotice(null), 4000)
+  /** 保存通行码并等待服务端真实校验结果，杜绝“假绿勾” */
+  async function savePasscode() {
+    if (passcodeSaving) return
+    const trimmed = passcode.trim()
+    setPasscodeSaving(true)
+    setDemoPasscode(trimmed)
+    if (!trimmed) {
+      setPasscodeNoticeTone('info')
+      setPasscodeNotice('已清空通行码，将按普通访客额度计数。')
+      setPasscodeSaving(false)
+      void refreshPublicQuota(true)
+      return
+    }
+    const latest = await refreshPublicQuota(true)
+    if (latest.passcodeUnlocked) {
+      setPasscodeNoticeTone('success')
+      setPasscodeNotice('通行码校验通过！已解锁无限次使用（不消耗公共额度）。')
+    } else if (latest.status !== 'available') {
+      setPasscodeNoticeTone('info')
+      setPasscodeNotice('通行码已保存在本机，当前未能连接公共服务，联网后将自动校验。')
+    } else if (!latest.passcodeConfigured) {
+      setPasscodeNoticeTone('error')
+      setPasscodeNotice('服务端尚未配置路演通行码（DEMO_PASSCODE），当前仍按普通访客额度计数。')
+    } else {
+      setPasscodeNoticeTone('error')
+      setPasscodeNotice(
+        `通行码校验未通过，当前仍按普通访客额度计数（你输入了 ${trimmed.length} 位，服务端配置为 ${latest.passcodeExpectedLength} 位，请点击小眼睛核对字符后重试）。`,
+      )
+    }
+    setPasscodeSaving(false)
   }
 
   function saveProfile() {
@@ -505,11 +533,13 @@ function SettingsPanel() {
             路演 / 评委通行码
           </button>
           <span className="text-xs text-text-subtle">
-            {quota.status === 'available'
-              ? `今日普通访客额度：文本 ${quota.quota.deepseek.limit} 次 / 识图 ${quota.quota.qwen.limit} 次`
-              : quota.status === 'checking'
-                ? '正在检测公共体验通道…'
-                : '未接入公共体验通道，当前按个人 AI 服务或本地演示运行'}
+            {quota.passcodeUnlocked
+              ? '通行码已解锁：文本与识图均无限次使用，不消耗公共额度'
+              : quota.status === 'available'
+                ? `今日普通访客额度：文本 ${quota.quota.deepseek.limit} 次 / 识图 ${quota.quota.qwen.limit} 次`
+                : quota.status === 'checking'
+                  ? '正在检测公共体验通道…'
+                  : '未接入公共体验通道，当前按个人 AI 服务或本地演示运行'}
           </span>
         </div>
 
@@ -517,16 +547,43 @@ function SettingsPanel() {
           <div className="rounded-md border border-border bg-surface-2/60 p-3">
             <label className="label">通行码（本地保存，随公共体验请求发送给服务端校验）</label>
             <div className="flex flex-wrap gap-2">
-              <input
-                type="password"
-                className="input min-w-0 flex-1 font-mono text-xs"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="留空表示按普通访客额度计数"
-                autoComplete="off"
-              />
-              <button type="button" className="btn-primary text-xs" onClick={savePasscode}>
-                <Save size={14} /> 保存通行码
+              <div className="relative min-w-0 flex-1">
+                <input
+                  type={showPasscode ? 'text' : 'password'}
+                  className="input w-full pr-10 font-mono text-xs"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void savePasscode()
+                    }
+                  }}
+                  placeholder="留空表示按普通访客额度计数"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-text-subtle hover:text-text"
+                  tabIndex={-1}
+                  aria-label={showPasscode ? '隐藏通行码' : '显示通行码'}
+                >
+                  {showPasscode ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn-primary text-xs"
+                onClick={() => void savePasscode()}
+                disabled={passcodeSaving}
+              >
+                {passcodeSaving ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Save size={14} />
+                )}
+                保存并校验
               </button>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
@@ -534,8 +591,23 @@ function SettingsPanel() {
               适合线下路演与评委复核；通行码只保存在本机浏览器，不会上传云端。
             </p>
             {passcodeNotice && (
-              <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-success">
-                <Check size={13} /> {passcodeNotice}
+              <p
+                className={`mt-2 flex items-start gap-1.5 rounded-md px-2 py-1.5 text-xs leading-relaxed ${
+                  passcodeNoticeTone === 'success'
+                    ? 'bg-success-soft text-success'
+                    : passcodeNoticeTone === 'error'
+                      ? 'bg-danger-soft text-danger'
+                      : 'bg-info-soft text-info'
+                }`}
+              >
+                {passcodeNoticeTone === 'success' ? (
+                  <Check size={13} className="mt-0.5 shrink-0" />
+                ) : passcodeNoticeTone === 'error' ? (
+                  <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                ) : (
+                  <Info size={13} className="mt-0.5 shrink-0" />
+                )}
+                <span>{passcodeNotice}</span>
               </p>
             )}
           </div>

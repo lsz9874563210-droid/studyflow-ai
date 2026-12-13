@@ -264,10 +264,14 @@ function computeQuota(day: string, provider: ProviderKey, ip: string): QuotaStat
   }
 }
 
+/**
+ * 通行码校验：忽略大小写与首尾空白，避免学生在手机端小写输入或误带空格导致校验失败。
+ * 始终与服务端环境变量 DEMO_PASSCODE 比对，任何情况下都不回传明文。
+ */
 function isPasscodeValid(passcode: string): boolean {
   const expected = (process.env.DEMO_PASSCODE ?? '').trim()
   if (!expected || !passcode) return false
-  return passcode.trim() === expected
+  return passcode.trim().toLowerCase() === expected.toLowerCase()
 }
 
 /* ---------------- 状态查询 ---------------- */
@@ -278,6 +282,8 @@ function handleStatus(req: ProxyRequest, res: ProxyResponse): void {
   const ip = readClientIp(req)
   const passcode = readQuery(req, 'passcode')
   const bypass = isPasscodeValid(passcode)
+  // 非敏感自诊断字段：只告知是否配置与位数，绝不返回任何明文字符
+  const expectedPasscode = (process.env.DEMO_PASSCODE ?? '').trim()
   const channels = {
     deepseek: Boolean((process.env.DEEPSEEK_API_KEY ?? '').trim()),
     qwen: Boolean((process.env.QWEN_API_KEY ?? '').trim()),
@@ -296,6 +302,8 @@ function handleStatus(req: ProxyRequest, res: ProxyResponse): void {
     channels,
     quota,
     passcodeUnlocked: bypass,
+    passcodeConfigured: Boolean(expectedPasscode),
+    passcodeExpectedLength: expectedPasscode.length,
     note: '公共体验通道的 API Key 只保存在服务端环境变量中，不会返回给前端。',
   })
 }

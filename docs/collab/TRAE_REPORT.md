@@ -707,4 +707,87 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 - API Key 仍仅在前端本机加密存储，云同步与离线导出前强制剥离；`release/` 保持在 Git 之外。
 - 未做：历史演示 / 提示词 / 旧文档字符串中遗留的直角引号属于既有内容，不在本次热修范围内，建议另立清扫任务统一处理。
 
+---
+
+## 十六、V1.2.3 通行码全链路根治与双端同步封包（2026-12-13）
+
+### 16.1 目标与范围
+
+按 `docs/collab/NEXT_TASK.md`（提交 6ff4e99，V1.2.3 强化热修单）一次完成四个模块：服务端代理通行码校验加固、前端额度状态机根因修复、设置页通行码真校验反馈、PWA 缓存刷新与网页端 / PC 桌面端 100% 同步重封包。
+
+### 16.2 模块 1：服务端代理通行码校验加固
+
+| 位置 | 改动 |
+| --- | --- |
+| `functions/api/ai-proxy.ts` / `api/ai-proxy.ts` | `isPasscodeValid` 改为 `passcode.trim().toLowerCase() === expected.toLowerCase()`，忽略大小写与首尾空白，手机端小写输入也能稳定通过 |
+| `GET ?action=status` | 新增 `passcodeConfigured` 与 `passcodeExpectedLength` 两个非敏感诊断字段，只告知是否配置与位数，绝不返回任何明文字符 |
+| `onRequestPost` / `handler` 复核 | `bypass === true` 时全程跳过 `bump`，成功、上游异常、超时三条分支均返回 `X-AI-Bypass: true` 与 `X-AI-Remaining: String(config.visitorLimit)` |
+
+### 16.3 模块 2：前端额度与通行码状态机根因修复
+
+- **并发竞态**：`refreshPublicQuota(force = false)` 引入递增 `requestSeq`，`force = true` 时无视 `inflight` 强制携带最新 `getDemoPasscode()` 发起新请求并附加 `cache: 'no-store'`；响应仅在 `seq === requestSeq` 时写回，过期旧响应直接丢弃；`inflight` 只由最新一次请求清空。
+- **状态重置与跨标签页同步**：`setDemoPasscode` 写入 / 删除本地通行码后立即 `setState({ status: 'unknown', passcodeUnlocked: false })`；新增 `window.addEventListener('storage', ...)` 监听 `LS_PASSCODE`（含 `key === null` 的 clear 场景）自动 `refreshPublicQuota(true)`。
+- **响应头解析**：新增导出函数 `parseHeaderInt(header: string | null): number | null`，仅在存在且为非空有限数字时解析；`applyQuotaFromResponse` 缺失响应头时沿用旧值，`bypass === true` 直接锁满额并置 `passcodeUnlocked: true`，响应显式带回 `x-ai-bypass: false` 时同步撤销解锁。
+- **三处余量归零拦截点直放**：`resolvePublicChannel` 在 `channels` 校验之后、`remaining <= 0` 判定之前插入解锁直放；`useAiRunSource` 的 `textPublic / visionPublic` 改为 `passcodeUnlocked || remaining > 0`；`aiClient.ts` 的 `exhausted` 加入 `!snapshot.passcodeUnlocked` 前置条件。
+- **状态字段**：`PublicQuotaState` 新增 `passcodeConfigured` 与 `passcodeExpectedLength`，由状态探测接口写入。
+
+### 16.4 模块 3：设置页通行码真校验与小眼睛
+
+- `savePasscode` 改为 `async`：`setDemoPasscode(trimmed)` 后 `await refreshPublicQuota(true)`，按真实结果分 `success / error / info` 三色提示，彻底消除假绿勾：
+  - 留空 → `info`：已清空通行码，将按普通访客额度计数。
+  - `passcodeUnlocked === true` → `success`：通行码校验通过！已解锁无限次使用（不消耗公共额度）。
+  - 服务端不可达 → `info`：通行码已保存在本机，当前未能连接公共服务，联网后将自动校验。
+  - `!passcodeConfigured` → `error`：服务端尚未配置路演通行码（DEMO_PASSCODE）。
+  - 其余未通过 → `error`：附带“你输入了 X 位，服务端配置为 Y 位”并引导点击小眼睛核对字符。
+- 输入框新增明文 / 密文小眼睛切换（`Eye / EyeOff`）与回车直接保存；保存期间按钮切换为 `Loader2` 加载态并禁用重复点击。
+- `modeText` 在 `mode === 'public' && quota.passcodeUnlocked` 时返回“通行码已解锁 · 无限次使用（不消耗公共额度）”；按钮旁灰字在解锁时切换为“通行码已解锁：文本与识图均无限次使用，不消耗公共额度”。
+
+### 16.5 模块 4：PWA 缓存刷新与双端同步封包
+
+- `public/sw.js`：`SHELL_CACHE` 升为 `studyflow-shell-v3`、`RUNTIME_CACHE` 升为 `studyflow-runtime-v2`，网页端与手机 PWA 打开即自动淘汰旧缓存。
+- 重打桌面端：仅通过命令行环境变量注入 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`、`VITE_SUPABASE_URL=https://eizudisyqsybylberrih.supabase.co`、`VITE_SUPABASE_ANON_KEY=sb_publishable_kSVcBLiZbxBlwGpjXRC65A_bjBiIQwf`，未写入源码、未提交 `.env.local`。
+- 新安装包：`release/StudyFlow-AI-Setup-1.0.0.exe`，128,119,738 字节，SHA256 `43F8B4838D83607DBE55900CDE2E344C4609D6A332EB651A68280057A2362BCA`；免安装目录 `release/win-unpacked/StudyFlow AI.exe` 同步更新，桌面快捷方式 `StudyFlow AI.lnk` 已重建并指向新目录。
+- `app.asar` 核验：`通行码已解锁 · 无限次使用`、`通行码校验未通过`、`studyflow-ai-9k4.pages.dev`、`eizudisyqsybylberrih.supabase.co`、`studyflow-shell-v3`、`passcodeExpectedLength` 全部命中（扫描 273 个文本文件）。
+- 桌面端冒烟：启动 `release/win-unpacked/StudyFlow AI.exe`，窗口标题渲染为“极简 AI 学习助手 · StudyFlow AI”，截图确认左侧导航、顶栏公共通道徽标与学科进度卡片完整渲染，非白屏。
+
+### 16.6 自检与验证
+
+- `tsc -b`：退出码 0，0 error。
+- `oxlint`：`Found 0 warnings and 0 errors`（55 文件，116 规则）。
+- `vite build`：成功，无 >500 kB chunk 告警（最大 `index` 409.08 kB / gzip 120.38 kB，`vendor-katex` 259.03 kB，`vendor-react` 247.46 kB，`vendor-supabase` 212.94 kB）。
+- 临时校验脚本 16 项断言全部通过（跑完即删，未入库）：
+  | 断言 | 结果 |
+  | --- | --- |
+  | 代理 `isPasscodeValid` 忽略大小写与首尾空白（` roadSHOW2026 `） | passcodeUnlocked=true |
+  | `status` 返回 `passcodeConfigured=true` 与 `passcodeExpectedLength=12` | 通过 |
+  | 响应体不含通行码与两把服务端密钥明文 | 通过 |
+  | 通行码不匹配时 `passcodeUnlocked=false` 且仍给出位数 | 通过 |
+  | Vercel 版同步忽略大小写与空白 | 通过 |
+  | `parseHeaderInt(null)` / 空串返回 `null`，`'0'` / `'5'` 正常 | 通过 |
+  | 缺失响应头时 `applyQuotaFromResponse` 余量 8 → 8 不刷零 | 通过 |
+  | 余量 0 且解锁时 `resolvePublicChannel` 放行并返回满额 8 | 通过 |
+  | 余量 0 且解锁时 `useAiRunSource` 输出 public 模式 + 通行码已解锁文案 + 文本识图均 public | 通过 |
+  | `force=true` 携带最新通行码（空 → RoadShow2026）发起新请求 | 通过 |
+  | 过期旧响应不覆盖新解锁态（afterFresh / afterStale 均 true） | 通过 |
+  | `storage` 事件已注册且变更触发一次新的强制探测 | 通过 |
+- 合规复检：全仓 75 个文本文件 0 直角引号（含 `PROJECT_NOTES.md` 与本文档）、0 硬编码 API Key（`sk-` 长串 0 匹配）、`.env.local` 与 `release/` 均未被 Git 跟踪（`git ls-files release` 为 0 条）。
+
+### 16.7 合规红线核对
+
+- 未新增计划外功能、未新增第三方 npm 依赖、未引入 `pdfjs-dist`、未做全局深色模式。
+- 服务端仍只从环境变量读取 `DEEPSEEK_API_KEY` / `QWEN_API_KEY` / `DEMO_PASSCODE`，新增诊断字段仅含布尔与位数，不含任何明文字符。
+- 三个前端注入变量均为可公开的地址与 publishable key，仅通过命令行环境变量注入，未硬编码进源码。
+- `release/` 与 `.env.local` 继续留在 Git 之外，API Key 仍仅在本机加密存储。
+
+### 16.8 变更文件清单
+
+| 类型 | 文件 |
+| --- | --- |
+| 服务端 | `functions/api/ai-proxy.ts`、`api/ai-proxy.ts` |
+| 前端状态 / 服务 | `src/lib/publicQuota.ts`、`src/services/aiClient.ts` |
+| 页面 | `src/pages/Settings.tsx` |
+| PWA | `public/sw.js` |
+| 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md` |
+
+
 

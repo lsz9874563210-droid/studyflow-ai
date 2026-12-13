@@ -654,3 +654,54 @@
 - 本次热修新增行 0 直角引号、0 硬编码 API Key；未引入 `pdfjs-dist`、未做全局深色模式、未重打 Windows 安装包。
 - `release/` 保持在 Git 之外；API Key 仍仅在本机加密保存，云同步与离线导出前强制剥离。
 - 历史演示 / 提示词 / 旧文档字符串中遗留的直角引号为既有内容，不在本次热修范围，建议另立清扫任务处理。
+
+---
+
+## 八、V1.2.3 通行码全链路根治与双端同步封包阶段（2026-12-13）
+
+### 8.1 阶段目标
+
+按 `docs/collab/NEXT_TASK.md`（提交 6ff4e99）一次完成四个模块：服务端代理通行码校验加固、前端额度状态机根因修复、设置页通行码真校验反馈、PWA 缓存刷新与网页端 / PC 桌面端 100% 同步重封包；根治“网页端输入路演通行码后上方次数仍变动 / 未解锁”。
+
+### 8.2 完成内容
+
+| 项 | 内容 |
+| --- | --- |
+| 服务端加固 | `isPasscodeValid` 改为忽略大小写与首尾空白；`GET ?action=status` 新增 `passcodeConfigured` 与 `passcodeExpectedLength`（无明文）；复核 `bypass === true` 不调用 `bump` 并始终返回 `X-AI-Bypass: true` 与满额 `X-AI-Remaining` |
+| 状态机修复 | `refreshPublicQuota(force = false)` 引入递增 `requestSeq`、`cache: 'no-store'`，过期响应丢弃；`setDemoPasscode` 重置 `passcodeUnlocked` 并注册跨标签页 `storage` 监听；新增 `parseHeaderInt` 杜绝 `Number(null)` 刷零；`bypass` 锁满额、显式 `false` 撤销解锁 |
+| 解锁直放 | `resolvePublicChannel`、`useAiRunSource` 的 text / vision 判定、`aiClient.ts` 的 `exhausted` 三处均在解锁态无视 `remaining <= 0` 直接放行 |
+| 设置页真校验 | `savePasscode` 改 `async` 并 `await refreshPublicQuota(true)`，按 success / error / info 三色反馈，未通过时提示“你输入了 X 位，服务端配置为 Y 位”；输入框加密文 / 明文小眼睛与回车保存；`modeText` 与按钮旁说明在解锁态统一为“通行码已解锁 · 无限次使用（不消耗公共额度）” |
+| 双端同步封包 | `sw.js` 缓存升至 `studyflow-shell-v3` / `studyflow-runtime-v2`；命令行注入三个公开变量后重打 `release/StudyFlow-AI-Setup-1.0.0.exe` 与 `release/win-unpacked/StudyFlow AI.exe`，重建桌面快捷方式 |
+
+### 8.3 关键问题与解决
+
+- 页面刚加载时带空通行码的 `refreshPublicQuota()` 仍处于 `inflight`，用户此时保存通行码会被 `if (inflight) return inflight` 直接短路，新通行码根本没发出；已用 `requestSeq` + `force` 参数彻底拆掉该竞态，并让 `inflight` 只由最新请求清空。
+- `Number(null) === 0` 会把“代理未返回额度响应头”误判成“今日额度已用完”，导致刚解锁也被拦；`parseHeaderInt` 缺失头时返回 `null` 并沿用旧值。
+- 旧 `passcodeUnlocked: bypass || state.passcodeUnlocked` 一旦为真就永不撤销，清空通行码后仍显示无限次；改为响应显式 `x-ai-bypass: false` 时同步撤销。
+- 设置页原先是“保存即显示绿色已保存”，与服务端校验结果无关，形成假绿勾；改为等待真实查询结果后分色提示，未通过时给出位数差异引导核对。
+- 打包工具链：环境无独立 Node 与 npm，统一使用仓库内 Electron 运行时（`ELECTRON_RUN_AS_NODE=1`、`ELECTRON_NO_ASAR=1`）执行 `tsc`、`oxlint`、`vite build` 与 electron-builder 程序化构建。
+
+### 8.4 自检结果
+
+- `tsc -b`：0 error。
+- `oxlint`：0 warning / 0 error（55 文件，116 规则）。
+- `vite build`：成功，无 >500 kB chunk 告警（最大 409.08 kB / gzip 120.38 kB）。
+- 临时校验脚本 16 项断言全部通过（跑完删除，未入库）：大小写与空白忽略通过、`status` 诊断字段无明文、Vercel 版一致、`parseHeaderInt(null)` 返回 `null`、缺失响应头不刷零、余量 0 解锁直放（`resolvePublicChannel` 与 `useAiRunSource` 均保持 public）、`force` 携带最新通行码、过期旧响应不覆盖新解锁态、`storage` 变更触发重新探测。
+- 产物核验：`app.asar` 含“通行码已解锁 · 无限次使用”“通行码校验未通过”“studyflow-ai-9k4.pages.dev”“eizudisyqsybylberrih.supabase.co”与 `studyflow-shell-v3`；桌面端启动后窗口标题与左侧导航、顶栏公共通道徽标正常渲染，非白屏。
+
+### 8.5 桌面安装包记录
+
+- 安装包：`release/StudyFlow-AI-Setup-1.0.0.exe`，128,119,738 字节，SHA256 `43F8B4838D83607DBE55900CDE2E344C4609D6A332EB651A68280057A2362BCA`。
+- 免安装目录：`release/win-unpacked/StudyFlow AI.exe`；桌面快捷方式 `StudyFlow AI.lnk` 已重建并指向该目录。
+- 注入变量：`VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`、`VITE_SUPABASE_URL=https://eizudisyqsybylberrih.supabase.co`、`VITE_SUPABASE_ANON_KEY=sb_publishable_kSVcBLiZbxBlwGpjXRC65A_bjBiIQwf`，仅通过命令行环境变量注入，未写入源码、未提交 `.env.local`。
+
+### 8.6 依赖与授权
+
+- 本轮未新增任何第三方 npm 包，依赖清单与开源协议沿用前文第四部分。
+- 未新增外部素材或外部服务授权；三个注入变量均为可公开的部署地址与 Supabase publishable key。
+
+### 8.7 合规声明
+
+- 全仓 75 个文本文件 0 直角引号（含本文件与 `docs/collab/TRAE_REPORT.md`）、0 硬编码 API Key。
+- `.env.local` 与 `release/` 均未被 Git 跟踪；API Key 仍仅在本机加密保存，云同步与离线导出前强制剥离。
+- 未引入 `pdfjs-dist`、未做全局深色模式、未新增计划外功能。

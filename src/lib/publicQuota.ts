@@ -39,6 +39,10 @@ export interface PublicQuotaState {
   quota: Record<AiProvider, QuotaInfo>
   /** 通行码是否已通过服务端校验（路演解锁不限次） */
   passcodeUnlocked: boolean
+  /** 服务端是否已配置路演通行码（DEMO_PASSCODE），仅布尔值，不含明文 */
+  passcodeConfigured: boolean
+  /** 服务端通行码位数（校验失败时用于精准提示，不含任何明文字符） */
+  passcodeExpectedLength: number
   /** 不可用或提示信息（中文） */
   message: string
 }
@@ -55,6 +59,8 @@ let state: PublicQuotaState = {
   channels: { deepseek: false, qwen: false },
   quota: defaultQuota(),
   passcodeUnlocked: false,
+  passcodeConfigured: false,
+  passcodeExpectedLength: 0,
   message: '',
 }
 
@@ -99,7 +105,16 @@ export function setDemoPasscode(value: string): void {
   } catch {
     /* 隐私模式下静默失败 */
   }
-  setState({ status: 'unknown' })
+  // 通行码一旦变更，旧的解锁态立即失效，避免沿用上一次通行码的解锁结果
+  setState({ status: 'unknown', passcodeUnlocked: false })
+}
+
+// 跨标签页同步：其他标签页保存 / 清空通行码时，本页自动重新校验并刷新额度
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== null && event.key !== LS_PASSCODE) return
+    void refreshPublicQuota(true)
+  })
 }
 
 /* ---------------- 代理地址 ---------------- */
@@ -122,6 +137,8 @@ export function buildProxyUrl(query = ''): string {
 /* ---------------- 状态探测 ---------------- */
 
 let inflight: Promise<PublicQuotaState> | null = null
+/** 递增请求序号：只有最新一次请求的结果才允许写回 state，杜绝旧响应覆盖新解锁态 */
+let requestSeq = 0
 
 function parseQuota(raw: unknown, provider: AiProvider): QuotaInfo {
   const value = (raw ?? {}) as { remaining?: unknown; limit?: unknown }
@@ -137,9 +154,11 @@ function parseQuota(raw: unknown, provider: AiProvider): QuotaInfo {
 /**
  * 探测服务端公共体验通道是否可用，并拉取当前访客剩余额度。
  * 结果会被缓存：探测成功后仅在真正调用代理时通过响应头刷新。
+ *
+ * force = true 时忽略已存在的 inflight 请求，强制携带最新通行码重新探测，
+ * 避免页面刚加载时的旧空通行码请求把刚保存的解锁态吞掉。
  */
-export function refreshPublicQuota(): Promise<PublicQuotaState> {
-  if (inflight) return inflight
+export function refreshPublicQuota(force = false): Promise<PublicQuotaState> {
   if (typeof fetch !== 'function') {
     setState({
       status: 'unavailable',
@@ -147,9 +166,11 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
     })
     return Promise.resolve(state)
   }
+  if (inflight && !force) return inflight
 
+  const seq = ++requestSeq
   setState({ status: 'checking' })
-  inflight = (async () => {
+  const task = (async () => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 8000)
     try {
@@ -158,6 +179,7 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
       const res = await fetch(buildProxyUrl(query), {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        cache: 'no-store',
         signal: controller.signal,
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -166,8 +188,12 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
         channels?: unknown
         quota?: unknown
         passcodeUnlocked?: unknown
+        passcodeConfigured?: unknown
+        passcodeExpectedLength?: unknown
       }
       if (data?.ok !== true) throw new Error('代理返回异常')
+      // 过期响应直接丢弃，绝不覆盖更新的通行码校验结果
+      if (seq !== requestSeq) return state
       const channelsRaw = (data.channels ?? {}) as Record<string, unknown>
       const channels: Record<AiProvider, boolean> = {
         deepseek: channelsRaw.deepseek === true,
@@ -175,6 +201,7 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
       }
       const quotaRaw = (data.quota ?? {}) as Record<string, unknown>
       const anyChannel = channels.deepseek || channels.qwen
+      const expectedLength = Number(data.passcodeExpectedLength)
       setState({
         status: anyChannel ? 'available' : 'unavailable',
         channels,
@@ -183,11 +210,14 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
           qwen: parseQuota(quotaRaw.qwen, 'qwen'),
         },
         passcodeUnlocked: data.passcodeUnlocked === true,
+        passcodeConfigured: data.passcodeConfigured === true,
+        passcodeExpectedLength: Number.isFinite(expectedLength) ? Math.max(0, expectedLength) : 0,
         message: anyChannel
           ? ''
           : '服务端尚未配置公共体验密钥，已自动使用本地演示模式。',
       })
     } catch {
+      if (seq !== requestSeq) return state
       setState({
         status: 'unavailable',
         channels: { deepseek: false, qwen: false },
@@ -195,11 +225,13 @@ export function refreshPublicQuota(): Promise<PublicQuotaState> {
       })
     } finally {
       clearTimeout(timer)
-      inflight = null
+      // 仅最新一次请求负责清空 inflight，防止旧请求把新请求的句柄提前抹掉
+      if (seq === requestSeq) inflight = null
     }
     return state
   })()
-  return inflight
+  inflight = task
+  return task
 }
 
 /** 需要时确保已探测过（首次调用模型前 await 一次，避免误判为不可用） */
@@ -208,23 +240,39 @@ export async function ensurePublicQuota(): Promise<PublicQuotaState> {
   return refreshPublicQuota()
 }
 
+/**
+ * 解析响应头整数：仅在 header 确实存在且为有限数字时返回，
+ * 绝不因 Number(null) === 0 把“缺失响应头”误判成“剩余 0 次”。
+ */
+export function parseHeaderInt(header: string | null): number | null {
+  if (header === null) return null
+  const trimmed = header.trim()
+  if (trimmed === '') return null
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 /** 根据代理响应头刷新剩余额度（成功与 429 都会带回最新值） */
 export function applyQuotaFromResponse(provider: AiProvider, res: Response): void {
-  const remainingHeader = res.headers.get('x-ai-remaining')
-  const limitHeader = res.headers.get('x-ai-limit')
-  const bypass = res.headers.get('x-ai-bypass') === 'true'
+  const remainingHeader = parseHeaderInt(res.headers.get('x-ai-remaining'))
+  const limitHeader = parseHeaderInt(res.headers.get('x-ai-limit'))
+  const bypassHeader = res.headers.get('x-ai-bypass')
+  const bypass = bypassHeader === 'true'
+  const explicitNotBypass = bypassHeader === 'false'
   const previous = state.quota[provider]
-  const limit = Number.isFinite(Number(limitHeader))
-    ? Math.max(0, Number(limitHeader))
-    : previous.limit
-  const remaining = Number.isFinite(Number(remainingHeader))
-    ? Math.max(0, Math.min(limit, Number(remainingHeader)))
-    : Math.max(0, previous.remaining - 1)
+  const limit = limitHeader !== null ? Math.max(0, limitHeader) : previous.limit
+  // 解锁态直接锁定满额；缺失响应头时沿用旧值，避免误刷成 0
+  const remaining = bypass
+    ? limit
+    : remainingHeader !== null
+      ? Math.max(0, Math.min(limit, remainingHeader))
+      : previous.remaining
   setState({
     status: 'available',
     channels: { ...state.channels, [provider]: true },
     quota: { ...state.quota, [provider]: { remaining, limit } },
-    passcodeUnlocked: bypass || state.passcodeUnlocked,
+    // 响应明确带回 x-ai-bypass: false 时同步撤销解锁，不再被旧状态卡死
+    passcodeUnlocked: bypass ? true : explicitNotBypass ? false : state.passcodeUnlocked,
     message: '',
   })
 }
@@ -255,6 +303,10 @@ export function resolvePublicChannel(provider: AiProvider): PublicChannel {
           ? '服务端尚未配置公共 Qwen-VL 视觉体验密钥，可在设置页填入个人 API Key 使用真实识图。'
           : '服务端尚未配置公共 DeepSeek 体验密钥，可在设置页填入个人 API Key 使用真实出题。',
     }
+  }
+  // 通行码解锁态无视剩余次数，直接放行（服务端同样不计次）
+  if (state.passcodeUnlocked) {
+    return { available: true, remaining: quota.limit, limit: quota.limit }
   }
   if (quota.remaining <= 0) {
     return {
@@ -314,8 +366,14 @@ export function useAiRunSource(aiConfig: AIConfig): AiRunSource {
 
   const textPersonal = isModelConfigured(aiConfig.deepseek)
   const visionPersonal = isModelConfigured(aiConfig.qwenVision) && !aiConfig.qwenVisionDemoMode
-  const textPublic = !textPersonal && quota.channels.deepseek && quota.quota.deepseek.remaining > 0
-  const visionPublic = !visionPersonal && quota.channels.qwen && quota.quota.qwen.remaining > 0
+  const textPublic =
+    !textPersonal &&
+    quota.channels.deepseek &&
+    (quota.passcodeUnlocked || quota.quota.deepseek.remaining > 0)
+  const visionPublic =
+    !visionPersonal &&
+    quota.channels.qwen &&
+    (quota.passcodeUnlocked || quota.quota.qwen.remaining > 0)
 
   const textMode: AiRunMode = textPersonal ? 'personal' : textPublic ? 'public' : 'demo'
   const visionMode: AiRunMode = isVisionForcedDemo(aiConfig)

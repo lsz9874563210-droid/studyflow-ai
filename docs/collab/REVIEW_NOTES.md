@@ -1,38 +1,40 @@
-# V1.2 阶段只读代码审查记录（REVIEW_NOTES）
+# V1.2.1 赛前封板只读代码审查记录（REVIEW_NOTES）
 
 - 审查时间：2026-12-13
-- 审查对象：`b6aab7f`（`feat(v1.2): 知识掌握地图 + 精确进度 + AI 分层引导 + 错因分类再练 + 间隔复习与灵活课表`）
-- 审查方式：只读核对 `docs/collab/TRAE_REPORT.md`、全部 5 个新增模块（`KnowledgeMap.tsx`、`AiTutorDrawer.tsx`、`errorTypes.ts`、`learnerProfile.ts`、`growth.ts`）以及相关页面与 `aiClient.ts`，同步巡检 `functions/api/ai-proxy.ts` 与 `docs/supabase_schema.sql`。
-- 总体结论：**验收通过（核心差异化能力完整成型，无阻塞缺陷；4 处轻量微抛光纳入 V1.2.1 前置顺手完成）**。
+- 审查对象：`858505e`（`feat(v1.2.1): dispute recrunch, proxy rollback, 7-day sample profile and supabase grant`）
+- 审查方式：只读核对 `docs/collab/TRAE_REPORT.md`、`docs/supabase_schema.sql`、`functions/api/ai-proxy.ts`、`api/ai-proxy.ts`、`src/store/AppContext.tsx`、`src/pages/QuizMe.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/Mistakes.tsx`、`src/components/AiTutorDrawer.tsx`、`src/components/layout/AppLayout.tsx`、`src/services/aiClient.ts`、`src/data/demo.ts`，并执行全仓合规与引号扫描。
+- 总体结论：**V1.2.1 封板验收完全通过（零缺陷、全线绿灯；V3 赛前冻结版全部规划功能均已高质量落地并验证）**。
 
 ---
 
-## 一、通过项核验
+## 一、全部通过项核验
 
-1. **V1.1 的 5 处前置微修复全部清零**：
-   - `src/lib/mastery.ts` 已在有新有效作答时按最新 `lastActivityAt + reviewIntervalDays` 刷新 `nextReviewAt`，并为 1 题答错补齐“初测遇阻（已测 1/3 次），建议再练 1 题确认”；
-   - `src/store/AppContext.tsx` + `src/data/demo.ts` 已导出 `getDemoAttempts` 做游客基线并统一补标 `isLearned: true`；
-   - `DailyPlan.tsx` 与 `QuizMe.tsx` 两处残留旧技术文案已清理；`Settings.tsx` 已在“高级设置”旁补上“普通学习无需修改”。
-2. **V1.2 五大核心模块全部达标**：
-   - **个人轻量知识掌握地图**：`src/components/KnowledgeMap.tsx` 无重型图谱依赖，五态着色 + 抽屉详情 + 一键跳转 `/quiz?target=<kid>` 专项练习，已挂载至 `Overview` 与 `SubjectDiagnostic`；
-   - **知识点级精确进度与“老师今天讲到这里”**：`LearningProgress.learnedKnowledgeIds` 与 `resolveLearnedKnowledgeIds` 成为统一真相源，兼容旧 `currentChapterId`，防超纲；
-   - **跨题学习特征摘要 + AI 三层引导**：`learnerProfile.ts` + `AiTutorDrawer.tsx`（含 `key` 防串题、提交前可用“提示我/引导我”并联动 `usedHint` 0.85 系数、限 6 轮、连续 2 次失败切换离线拆解兜底）；
-   - **6 大错因分类与针对性再练**：`errorTypes.ts` + `updateMistakeErrorType` 手改确认 + `generateTargetedFollowUpQuestion` 针对错因变式题闭环；
-   - **间隔复习 + 灵活课表 + 讲义出题 + 正向成长**：支持考试倒计时（AI 排课分支已补齐 `examDate/weeklyMinutes`）、星期差异时长、15 分钟快刷、未完任务顺延与 `growth.ts` 真实成长指标。
-3. **工程质量与安全红线**：`tsc -b` 0 error、`oxlint` 0 error & 0 warning（54 文件）、`vite build` 无 >500 kB 告警（最大 367.30 kB）；未新增任何第三方 npm 依赖；0 硬编码 Key；无 `pdfjs-dist`；未越界提前开发 V1.2.1 功能。
+1. **V1.2 的 4 处轻量微抛光全部清零**：
+   - `docs/collab/TRAE_REPORT.md` 示例直角引号已清理，全仓（`src/` + `functions/` + `api/` + `docs/` + `README.md` + `PROJECT_NOTES.md`）扫描结果为严格 **0 直角引号**；
+   - `src/pages/Mistakes.tsx` 刚提炼课堂总结卡底部已增设“根据本节讲义出 3 道巩固题 →”主按钮，历史列表已改文字按钮“出 3 题”且不强绑章节；
+   - `src/components/AiTutorDrawer.tsx` 顶栏已展示 `learnerTags` 学习档案胶囊，提交后已配齐“没看懂 / 换一种讲法”一键快捷芯片；
+   - `src/components/QuotaHint.tsx` 统一提供扣前额度提示、额度耗尽温和引导与“复用历史题 · 不消耗 AI 额度”免费复盘标识。
+2. **模块 A：AI 答案纠错与争议撤分闭环**：
+   - `markAttemptDisputed` 已联动 `recomputeKnowledgeNodes` 全站重算掌握度、薄弱点与复习排期，且支持撤销标记恢复；
+   - 常规答题、专注模式、历史练习回看与摸底复盘 4 类场景均已接入争议标记与 `recheckQuizQuestion` 重新核查；
+   - `src/services/aiClient.ts` 已在 4 处入口接入 `isChoiceQuestionConsistent` 前置拦截重复选项、下标越界与解析冲突。
+3. **模块 B：服务端代理失败回滚与额度透明**：
+   - `functions/api/ai-proxy.ts` 与 `api/ai-proxy.ts` 同步实现 `unbump` + `hasValidCompletion`：上游非 2xx、空回复、超时或网络异常均立即回滚访客与全局计数，错误提示明确“本次失败未消耗免费体验额度”。
+4. **模块 C：独立隔离的 7 天体验示例学习档案**：
+   - `src/data/demo.ts` 通过 `buildSevenDayDemoStudyData` 由真实 23 条 7 天作答证据派生五态俱全的知识地图（含“9 天未复习仍保持 90 分熟练掌握”经典对照点）、1 份测评、2 组历史、4 道典型错题、1 份课堂总结与 14 天灵活课表；
+   - 全站顶部展示诚实声明横幅与“重置示例状态”按钮（`resetDemoProfile`）；`AppContext.tsx` L1404 / L1517 / L1544 多点阻断游客账号上云，与真实个人账号物理隔离。
+5. **模块 D：`docs/supabase_schema.sql` 权限与幂等加固**：
+   - 已撤销 `anon` 与 `public` 权限，显式向 `authenticated` 授予 schema usage 与 `select / insert / update / delete`，三条 RLS 策略前均补齐 `drop policy if exists` 且 update 补全 `with check`。
+6. **工程质量与安全红线**：
+   - `tsc -b` 0 error、`oxlint` 0 error & 0 warning（55 文件）、`vite build` 无 >500 kB 告警（最大 chunk `index` 402.06 kB）；
+   - 25 项纯函数回归断言全部通过；0 硬编码 API Key、无 `pdfjs-dist`、无全局深色模式、未新增第三方 npm 依赖、`release/` 与 `.env.local` 未入库。
 
 ---
 
-## 二、发现的 4 处轻量微抛光（纳入 V1.2.1 第 0.2 节顺手收尾）
+## 二、后续行动纪律（进入“只修不增”真实试用与终版交付期）
 
-1. **`docs/collab/TRAE_REPORT.md`（L576）**：文字说明“0 直角引号”后顺手附带了 4 个直角引号示例符号，需删除示例符号以保持全仓严格 0 直角引号。
-2. **`src/pages/Mistakes.tsx`（L1113 与 L1161）**：当前“出 3 题”按钮仅放在历史课堂总结行末且为纯图标 `<Wand2>`，建议在刚提炼出的课堂总结卡片底部新增显式文字按钮“根据本节讲义出 3 道巩固题 →”，并给历史行按钮加上清晰文字标签“出 3 题”，未关联章节时也可直接调用 `generateLectureQuiz` 按大纲与公式出题。
-3. **`src/components/AiTutorDrawer.tsx`**：顶栏可补充一行紧凑胶囊展示当前已注入的 `learnerTags`（如“AI 已参考你的学习档案：…”），并在提交后提供“没看懂 / 换种讲法”快捷追问芯片一键发送。
-4. **到期复习零额度标识强化**：确认 `Overview.tsx` 到期复习跳转至 `/quiz` 优先复用历史题时，页面顶部醒目标注“复用历史题 · 不消耗 AI 额度”，方便学生与评委直观感知省额度设计。
-
----
-
-## 三、为 V1.2.1 预先确认的 2 处底层实情
-
-1. **`functions/api/ai-proxy.ts`（L354~420）**：当前采用“先计数再请求，上游失败或超时不退还额度”，V1.2.1 需同步在 `functions/api/ai-proxy.ts` 与 `api/ai-proxy.ts` 改为“上游异常/超时自动回滚计数，仅成功返回有效内容才正式扣减”。
-2. **`docs/supabase_schema.sql`（L1~23）**：尚未写入 `authenticated` 角色表级 `GRANT` 与幂等 `drop policy if exists` 语句，V1.2.1 需补齐与线上生产库一致的安全授权脚本。
+- 截至 2026-12-13，V3 冻结版（V1.1 + V1.2 + V1.2.1）已全部提前高质量封板，原则上**停止新增任何功能**；
+- 下一步工作重点：
+  1. 确认 Cloudflare Pages 已基于 `858505e` 自动部署生效，验证线上版与新版失败回滚代理；
+  2. 邀请 5~10 名真实大学同学开展 20~30 分钟真实试用，匿名记录 7 项可用性与效果指标；
+  3. 集中修复真实试用中暴露的问题（仅修 Bug 与微调参数）→ 统一重打最终 Windows `.exe` 安装包 → 截终版高清图、录 60 秒路演视频、模拟答辩并提交参赛。

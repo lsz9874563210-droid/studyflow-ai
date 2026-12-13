@@ -156,16 +156,26 @@ export interface LearningProgress {
 
 export interface DiagnosticQuestion {
   id: string
+  /** 题型：单选 / 简答（摸底默认全部单选以保证自动批改稳定） */
+  type: 'choice' | 'short'
   /** 题干（可含 LaTeX 公式） */
   stem: string
   /** 关联知识点 id */
   knowledgeId: string
-  /** 学生作答 */
+  /** 关联知识点名称（便于展示与追溯） */
+  knowledgeName?: string
+  /** 选择题选项（单选时为 4 项） */
+  options?: string[]
+  /** 学生作答（单选存选中项索引字符串，简答存文本） */
   answer: string
   /** 是否正确 */
   correct: boolean
-  /** 标准答案 */
+  /** 标准答案（单选存正确项索引字符串，简答存参考答案） */
   referenceAnswer: string
+  /** 解析（可含 LaTeX 公式） */
+  explanation?: string
+  /** 可选的逐题对错说明 */
+  userCorrectnessNote?: string
 }
 
 export interface DiagnosticReport {
@@ -188,6 +198,8 @@ export interface DiagnosticSurvey {
   goal: GoalLevel
   /** 每日可用分钟数（摸底时预填） */
   dailyMinutes: number
+  /** 学生自述薄弱点或备考痛点（可选） */
+  painPoint?: string
 }
 
 export interface DiagnosticResult {
@@ -275,6 +287,23 @@ export interface LectureNote {
   /** 关联学科章节 id */
   chapterId?: string
   createdAt: string
+}
+
+/* ===================== 按账号隔离的学习状态存储 ===================== */
+
+/**
+ * 单个账号的学习状态（LocalStorage 持久化，按账号 id 隔离）。
+ * - progressByKey / knowledgeByKey 的 key 由 curriculum.progressKey 生成。
+ * - diagnostics 仅保留最近 10 次摸底记录，便于复盘与查看上次报告。
+ */
+export interface AccountStudyData {
+  progressByKey: Record<string, LearningProgress>
+  knowledgeByKey: Record<string, KnowledgeNode[]>
+  diagnostics: DiagnosticResult[]
+}
+
+export function createEmptyAccountStudyData(): AccountStudyData {
+  return { progressByKey: {}, knowledgeByKey: {}, diagnostics: [] }
 }
 
 /* ===================== 本地账号存储 ===================== */

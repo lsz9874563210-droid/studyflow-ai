@@ -1,108 +1,98 @@
-# 第 1 阶段完工报告
+# TRAE 阶段工作报告
 
-- 项目：极简 AI 学习助手（StudyFlow AI / 智学伴）
-- 阶段：项目初始化、极简 UI 骨架与双模型配置
-- 完工日期：2026-12-13
-- 状态：已完成，等待外部架构顾问验收
+> 项目：StudyFlow AI（极简 AI 学习助手）· 2026 TRAE AI 全国大学生创造力大赛
+> 阶段：模块 2（三大学科选择 + 本/研调研 + 已学进度点选 + 定向摸底闭环）
+> 日期：2026-12-13
 
-TRAE Session ID：（待我填入）
+---
 
-## 一、已创建的核心目录与文件
+## 一、阶段目标
 
-### 根目录配置
+依据 `docs/collab/NEXT_TASK.md`，本阶段需先完成 5 项前置代码卫生修复，再完整交付模块 2 的业务闭环：
 
-- `AGENTS.md`：项目技术栈、数据契约、阶段边界与工程纪律。
-- `PROJECT_NOTES.md`：阶段开发记录、第三方依赖及素材与外部服务授权说明。
-- `package.json`、`package-lock.json`：项目脚本与依赖锁定。
-- `vite.config.ts`：React、Tailwind CSS 与 `@` 路径别名配置。
-- `tsconfig.json`、`tsconfig.app.json`、`tsconfig.node.json`：TypeScript 项目配置。
-- `index.html`、`.gitignore`、`.oxlintrc.json`：应用入口、安全忽略规则与 Lint 配置。
-- `public/`：静态资源目录。
+1. 三大学科选择（含英语 CET-4 / CET-6 / IELTS 子方向）。
+2. 本/研年级 + 目标 + 每日时长 + 痛点调研。
+3. 在总大纲中勾选当前已学到的章节，已学部分纳入摸底、未学部分留待排课。
+4. 调用 DeepSeek 定向生成 5 题摸底（仅覆盖已学范围），未配置 Key 或请求失败时降级本地示范题库。
+5. 自动批改 + 掌握度画像初始化 + 诊断报告，并联动到学习概览。
 
-### 源码结构
+---
 
-| 目录或文件 | 主要内容 |
-| --- | --- |
-| `src/main.tsx` | React 入口，接入路由、全局账号上下文、Tailwind 与 KaTeX 样式 |
-| `src/App.tsx` | 六个核心页面及默认路由 |
-| `src/index.css` | 浅色高对比极简主题、通用组件样式与 KaTeX 样式微调 |
-| `src/types/study.ts` | 账号、双模型配置、三大学科大纲、学习进度、知识点、诊断、课表、错题与课堂笔记统一数据契约 |
-| `src/services/aiClient.ts` | DeepSeek 文本请求与连通性测试、Qwen-VL 视觉请求与连通性测试、视觉演示兜底统一服务层 |
-| `src/store/AppContext.tsx` | 游客与本地多账号切换、资料及模型配置持久化 |
-| `src/data/curriculum.ts` | 金融学、高等数学、英语（CET-4、CET-6、IELTS）内置章节与知识点大纲 |
-| `src/data/defaults.ts` | DeepSeek 与 Qwen-VL 默认预设、游客及个人账号工厂 |
-| `src/data/demo.ts` | 游客模式示例掌握度画像与示例课表 |
-| `src/lib/crypto.ts` | API Key 本地轻量加密与解密 |
-| `src/lib/storage.ts` | LocalStorage 账号档案及应用偏好读写 |
-| `src/components/Math.tsx` | 行内与块级 KaTeX 渲染，异常公式降级为文本 |
-| `src/components/ComingSoon.tsx` | 后续模块的极简占位组件 |
-| `src/components/layout/` | 应用骨架、桌面侧栏、顶栏、手机底部导航、账号切换与导航配置 |
-| `src/pages/Overview.tsx` | 学习概览、游客示例掌握度画像及公式预览 |
-| `src/pages/SubjectDiagnostic.tsx` | 三大学科大纲预览与第 2 阶段入口占位 |
-| `src/pages/DailyPlan.tsx` | 游客示例课表与个人账号空状态 |
-| `src/pages/Mistakes.tsx` | 错题与课堂总结模块占位、公式渲染验证 |
-| `src/pages/QuizMe.tsx` | 自适应出题与手写批改模块占位 |
-| `src/pages/Settings.tsx` | 双模型配置、本地加密保存、独立连通性测试、视觉演示预览及账号资料编辑 |
-| `docs/collab/` | 外部架构顾问交接目录 |
+## 二、完成情况（对照 NEXT_TASK 逐项核验）
 
-## 二、构建与运行验证
+### 2.1 前置修复（5 项，全部完成）
 
-- 验证命令：`npm run build`。
-- 验证时间：2026-12-13。
-- 结果：`tsc -b` 类型检查通过，`vite build` 生产打包通过，零编译错误。
-- 打包结果：共转换 2245 个模块，构建成功。
-- 非阻塞提示：主 JavaScript 产物约 577.13 kB，超过 500 kB 提示阈值；主要来自 KaTeX 等依赖，不影响本阶段运行，后续可按需拆包。
-- 页面验证：开发服务器可正常打开；学习概览、账号切换、设置页及视觉演示输出已验证，浏览器控制台无致命错误。
+| 项 | 位置 | 处理 |
+| --- | --- | --- |
+| `getChapters` 默认子方向 | `src/data/curriculum.ts` | 改为 `direction ?? curriculum.directions[0]`，英语未传方向时回退 cet4 |
+| JSX 双反斜杠公式 | `Overview.tsx`、`Mistakes.tsx` | `text="...$\\lim..."` 改为 JS 字符串表达式 `text={'...$\\lim...'}`，确保 KaTeX 收到单反斜杠 |
+| 直角引号 | 全仓 7 处 | 统一替换为中文双引号“”，复查 grep 为 0 |
+| Settings 保存瑕疵 | `src/pages/Settings.tsx` | 保存时以 `ai.qwenVisionDemoMode` 作为视觉演示真值；移除冗余 `GOAL_LABELS` 提示行与未使用 import |
+| idb 依赖分组 | `package.json` | 由 devDependencies 迁至 dependencies（运行时依赖），`npm install` 同步 lock |
 
-## 三、DeepSeek 连通性实现
+### 2.2 三大学科大纲扩充（完成）
 
-- 默认 Base URL：`https://api.deepseek.com/v1`。
-- 默认模型：`deepseek-chat`。
-- 所有文本模型请求统一收口于 `src/services/aiClient.ts`，页面组件不散落 `fetch`。
-- 设置页支持 Base URL、模型、API Key 与启用状态配置，并提供独立的一键连通性测试。
-- API Key 仅在本机加密保存，不上传至项目后端，不在源码中硬编码。
-- 测试请求包含超时控制；认证失败、404、限流、服务端错误、网络或跨域问题均提供中文排查提示。
-- 本机未提供真实 DeepSeek API Key，因此本次验证覆盖配置、加密保存、请求封装和测试交互，未发起真实计费请求。
+- 金融学：6 章 → **8 章 38 个知识点**（货币制度、利率与收益率曲线、金融市场、公司金融、投资学、固定收益与衍生品、商业银行与风险管理、央行货币政策与国际金融）。
+- 高等数学：7 章 → **9 章 43 个知识点**（函数与极限、导数与微分、中值定理与导数应用、不定积分、定积分、定积分应用、多元函数微积分、无穷级数、常微分方程）。
+- 英语：保留 CET-4 / CET-6 / IELTS 三子方向，共 **13 个章节组 39 个知识点**。
+- 新增 `progressKey(subjectId, direction?)`（存储隔离键）与 `isChapterLearned` 工具；ID 命名保持兼容。
 
-## 四、Qwen-VL 配置与视觉演示兜底
+### 2.3 AI 摸底服务层（完成）
 
-- 默认 Base URL：`https://dashscope.aliyuncs.com/compatible-mode/v1`。
-- 默认模型：`qwen-vl-plus`。
-- 已完成 OpenAI 兼容视觉请求封装，支持文本提示词与图片 DataURL，可在后续错题图片和手写画板模块直接复用。
-- 未填写 Qwen-VL API Key 或手动开启演示模式时，自动使用本地 Mock Demo，不发起扣费请求。
-- 演示输出包含 LaTeX 题干、错因诊断、标准解析与知识点扣分联动示例。
-- 设置页明确提示：待充值配置通义千问 Key 后自动启用实时识图；填入有效 Key 并关闭演示模式后无需修改业务代码。
-- 本阶段按要求暂跳过千问充值及真实视觉请求实测。
+- `src/services/aiClient.ts` 新增 `generateDiagnosticQuiz(params, deepseek)`：
+  - 构造限定已学范围的中文 Prompt，要求模型返回严格 JSON（5 道四选一单选，含题干 / 知识点 id / 选项 / 正确项索引 / 解析）。
+  - 健壮 JSON 提取：去除 ``` 代码块围栏、截取首尾括号、兼容外层对象或数组。
+  - 题目规范化：校验知识点不超纲（非法 id 按名称回退、再回退首个已学知识点），答案索引规范化（数字 / 数字字符串 / 选项文本匹配）。
+  - 降级策略：未配置 / 未启用 DeepSeek 或请求报错、解析失败 → 自动走本地示范题库并标注来源（`source: 'demo'`），不向上抛错。
+- 新增 `src/data/diagnosticDemo.ts`：金融学 / 高数 / 英语三子方向示范题库，题目按“章节序号 + 知识点名称”在运行时解析到真实知识点 id（避免与大纲 id 硬耦合），仅从已学章节抽 5 题，不足循环补足。
 
-## 五、本阶段新增依赖清单
+### 2.4 纯前端批改与掌握度初始化（完成）
 
-| 类型 | 包名 | 版本 | 用途 |
-| --- | --- | --- | --- |
-| 运行依赖 | `react` | 19.3.1 | UI 框架，满足 React 18+ 约束 |
-| 运行依赖 | `react-dom` | 19.3.1 | React DOM 渲染 |
-| 运行依赖 | `react-router-dom` | 7.18.7 | 客户端路由与导航 |
-| 运行依赖 | `lucide-react` | 1.91.0 | 极简图标 |
-| 运行依赖 | `katex` | 0.19.1 | LaTeX 数学公式渲染 |
-| 开发依赖 | `vite` | 8.4.2 | 开发服务器与生产构建 |
-| 开发依赖 | `typescript` | 7.0.2 | TypeScript 类型检查 |
-| 开发依赖 | `@vitejs/plugin-react` | 6.3.1 | Vite React 支持 |
-| 开发依赖 | `tailwindcss` | 4.3.5 | 原子化样式 |
-| 开发依赖 | `@tailwindcss/vite` | 4.3.5 | Tailwind CSS 的 Vite 插件 |
-| 开发依赖 | `idb` | 8.0.4 | 后续图片等大对象的 IndexedDB 封装 |
-| 开发依赖 | `@types/katex` | 0.16.8 | KaTeX 类型声明 |
-| 开发依赖 | `@types/node` | 26.6.12 | Node.js 类型声明 |
-| 开发依赖 | `@types/react` | 19.3.3 | React 类型声明 |
-| 开发依赖 | `@types/react-dom` | 19.3.0 | React DOM 类型声明 |
-| 开发依赖 | `oxlint` | 1.97.0 | 代码 Lint |
+- 新增 `src/lib/diagnostic.ts`（纯函数，无网络依赖）：
+  - `gradeQuestion`：单选按选中项索引与正确项索引判分。
+  - `buildMasteryFromDiagnostic`：未学章节 mastery=0 且不薄弱；已学被抽中且答对 82~90 分、答错 35~45 分并标记薄弱；已学未抽中按本次整体正确率估算 50~80 分（<60 标记薄弱）；得分用知识点 id 哈希稳定取整，刷新不变。
+  - `buildDiagnosticReport`：生成整体得分、各知识点得分映射、薄弱点列表与中文文字评估。
 
-## 六、固定交接工作流约定
+### 2.5 数据契约与按账号隔离持久化（完成）
 
-以后用户发出“拉取并执行 NEXT_TASK”指令时，按以下顺序执行：
+- `src/types/study.ts`：`DiagnosticQuestion` 扩充 `type / options / explanation / knowledgeName / userCorrectnessNote`；`DiagnosticSurvey` 增加 `painPoint`；新增 `AccountStudyData`。
+- `src/lib/storage.ts`：新增 `studyflow_study_data_v1`，按账号 id 隔离存储 `progressByKey / knowledgeByKey / diagnostics`（保留最近 10 条）。
+- `src/store/AppContext.tsx`：挂载 studyData，暴露 `getProgress / saveProgress / getKnowledgeNodes / saveDiagnosticResult / getLatestDiagnostic`；切换账号自动隔离；游客未摸底兼容演示数据，个人账号未摸底返回空数组。
 
-1. 执行 `git pull origin main`，获取架构顾问写入的最新任务单。
-2. 阅读并严格按 `docs/collab/NEXT_TASK.md` 开发，不越阶段实现其他模块。
-3. 完成后执行构建或类型检查，确保零编译错误。
-4. 更新 `docs/collab/TRAE_REPORT.md` 与 `PROJECT_NOTES.md`，记录实现内容、验证结果及新增依赖。
-5. 推送前复查 `.gitignore`、暂存文件及源码，严禁提交 `.env`、API Key、私钥或其他本地凭据。
-6. 执行 `git add`、`git commit`、`git push`，将完工报告和代码交回架构顾问。
-7. 如遇 GitHub 鉴权、远程冲突或任务单不明确，暂停并请求用户处理，不绕过安全检查。
+### 2.6 页面与真实数据联动（完成）
+
+- `src/pages/SubjectDiagnostic.tsx` 重写为极简 4 步向导：
+  1. 选择学科（英语含子方向）；
+  2. 年级（本科 / 研究生分组，个人账号修改同步账号资料）+ 目标 + 每日时长 + 痛点；
+  3. 勾选进度终点（已学 / 未学可视化，实时显示已学 / 未学知识点计数）；
+  4. 5 题作答（选项点击 + 作答进度）→ 提交后展示诊断报告（得分、逐题复盘含正确答案高亮与解析、掌握度画像、薄弱点列表）。
+  - 提供“查看上次报告 / 重新摸底 / 前往课表 / 查看概览”导航。
+- `src/pages/Overview.tsx` 重写：掌握度圆环仅统计已学知识点均值；展示已学知识点数、当前进度章节、薄弱知识点数与 Top 5；支持英语子方向切换；个人账号未摸底展示引导卡片。
+
+---
+
+## 三、自检结果
+
+- `npm run build`：TypeScript 编译 + Vite 打包 **零错误**（仅保留 KaTeX 字体导致的 chunk 体积提示，与第 1 阶段一致，非阻塞）。
+- `npm run lint`（oxlint）：**0 error**；2 条 warning 均为第 1 阶段已存在于 `Settings.tsx` 的 `react/set-state-in-effect` 提示，**本阶段新增代码零警告**。
+- 开发服务器冒烟：`http://localhost:5173` 返回 200，`/src/main.tsx` 与 `/src/pages/SubjectDiagnostic.tsx` 模块均成功转换，应用挂载无运行时致命错误。
+- 全仓直角引号复查：0 处。
+
+---
+
+## 四、给 Reviewer 的复核建议
+
+1. **数据隔离**：在设置页新建第二个个人账号，分别为两个账号做不同学科的摸底，确认 `getKnowledgeNodes` / `getProgress` 返回互不串号（LocalStorage `studyflow_study_data_v1` 按 accountId 分桶）。
+2. **降级链路**：游客模式（无 Key）走 `/subject` 完成摸底，确认题目来源显示“演示题库模式”且能正常批改出报告；在设置页填入可用 DeepSeek Key 后重做，确认来源切换为“DeepSeek 实时出题”且不超纲。
+3. **进度不超纲**：在第 3 步只勾选到靠前章节（如高数第 2 章），生成的 5 题应全部来自第 1~2 章知识点。
+4. **概览联动**：摸底提交后立即跳 `/overview`，确认掌握度圆环、已学 / 薄弱计数、Top 5 与报告一致；切换英语子方向时数据随之切换。
+5. **公式渲染**：摸底题 / 解析中的 `$...$` 与 `$$...$$` 应正确渲染，无裸露反斜杠或白屏。
+6. **遗留（非本阶段范围）**：`npm run build` 的 chunk >500kB 提示建议在模块 6 打包前通过动态导入拆包优化；`Settings.tsx` 的 2 条 `set-state-in-effect` 警告为既有模式，可在后续重构时一并处理。
+
+---
+
+## 五、本次未做（严格遵守阶段边界）
+
+- 未生成真实学习计划（模块 3 范围，当前 `/plan` 仍为游客示例课表）。
+- 未触碰错题分析 / 课堂总结 / 出题考考我 / PWA / Electron（模块 4~6 范围）。
+- 未对已运行正常的模块 1 做过度重构（除 NEXT_TASK 明确要求的 5 项前置修复外）。

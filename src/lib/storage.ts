@@ -1,8 +1,14 @@
-import type { AccountStore } from '@/types/study'
+import type { AccountStore, AccountStudyData } from '@/types/study'
+import { createEmptyAccountStudyData } from '@/types/study'
 
 /** LocalStorage 命名空间 */
 const LS_ACCOUNT_STORE = 'studyflow_accounts_v1'
 const LS_APP_PREFS = 'studyflow_prefs_v1'
+/** 按账号隔离的学习状态（进度 / 掌握度画像 / 摸底记录） */
+const LS_STUDY_DATA = 'studyflow_study_data_v1'
+
+/** 全部账号的学习状态：{ accountId: AccountStudyData } */
+export type StudyDataStore = Record<string, AccountStudyData>
 
 export function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -57,4 +63,27 @@ export function loadPrefs(): AppPrefs {
 
 export function savePrefs(prefs: AppPrefs): void {
   saveJSON(LS_APP_PREFS, prefs)
+}
+
+/* ---------- 按账号隔离的学习状态 ---------- */
+
+export function loadStudyStore(): StudyDataStore {
+  return loadJSON<StudyDataStore>(LS_STUDY_DATA, {})
+}
+
+export function saveStudyStore(store: StudyDataStore): void {
+  saveJSON(LS_STUDY_DATA, store)
+}
+
+/** 读取单个账号的学习状态，缺失时返回空对象（不写入） */
+export function loadAccountStudyData(accountId: string): AccountStudyData {
+  const store = loadStudyStore()
+  return store[accountId] ?? createEmptyAccountStudyData()
+}
+
+/** 写入单个账号的学习状态 */
+export function saveAccountStudyData(accountId: string, data: AccountStudyData): void {
+  const store = loadStudyStore()
+  store[accountId] = data
+  saveStudyStore(store)
 }

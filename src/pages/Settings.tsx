@@ -23,7 +23,7 @@ import {
   testQwenVision,
   type ConnectivityResult,
 } from '@/services/aiClient'
-import { GRADE_LABELS, GOAL_LABELS } from '@/types/study'
+import { GRADE_LABELS } from '@/types/study'
 import type { AIConfig, GradeLevel, ModelConfig } from '@/types/study'
 
 type TestState = { status: 'idle' | 'loading' | 'ok' | 'fail'; result: ConnectivityResult | null }
@@ -100,7 +100,7 @@ export function Settings() {
       encryptedApiKey: encryptApiKey(dsKey),
       enabled: dsEnabled,
     }
-    updateActiveAIConfig(nextAIConfig(cfg, ai.qwenVision, qwDemo || !qwKey))
+    updateActiveAIConfig(nextAIConfig(cfg, ai.qwenVision, ai.qwenVisionDemoMode))
     setDsSaved(true)
     setTimeout(() => setDsSaved(false), 2000)
   }
@@ -169,7 +169,7 @@ export function Settings() {
         <h3 className="font-semibold text-text">账号资料</h3>
         <p className="mt-0.5 text-xs text-text-muted">
           {activeAccount.isGuest
-            ? '当前为游客体验模式，档案为内置演示数据。可在顶部切换处新建「我的学习账号」，每个账号独立保存自己的模型配置。'
+            ? '当前为游客体验模式，档案为内置演示数据。可在顶部切换处新建“我的学习账号”，每个账号独立保存自己的模型配置。'
             : '每个账号独立关联并本地加密存储自己的 DeepSeek 与 Qwen-VL API Key。'}
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -310,7 +310,7 @@ export function Settings() {
           {qwDemo ? <Sparkles size={16} /> : <Check size={16} />}
           <div>
             <div className="font-medium">
-              {qwDemo ? '当前为「视觉演示模式（Mock Demo）」' : 'Qwen-VL 已配置，实时识图已就绪'}
+              {qwDemo ? '当前为“视觉演示模式（Mock Demo）”' : 'Qwen-VL 已配置，实时识图已就绪'}
             </div>
             <div className="mt-0.5 text-xs opacity-90">
               {qwDemo
@@ -418,7 +418,6 @@ export function Settings() {
           <div className="text-sm leading-relaxed text-text-muted">
             <p>所有 API Key 仅在本机浏览器内以轻量加密方式保存（IndexedDB / LocalStorage），不会上传到任何后端，也不会硬编码进源码或提交到 Git。</p>
             <p className="mt-1">若测试失败，请依次排查：Base URL 是否含 <span className="font-mono">/v1</span>、是否存在浏览器跨域（CORS）限制、Key 是否有效及账户余额是否充足。</p>
-            <p className="mt-1">当前演示目标程度参考：{GOAL_LABELS.pass} / {GOAL_LABELS.proficient} / {GOAL_LABELS.master}。</p>
           </div>
         </div>
       </section>

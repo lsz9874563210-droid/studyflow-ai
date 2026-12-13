@@ -14,7 +14,7 @@
 - 初始化 React 18+ + TypeScript + Vite + Tailwind CSS + Lucide React + KaTeX 项目。
 - 建立清晰目录结构与统一类型文件 `src/types/study.ts`（对齐 AGENTS.md 第 4 节核心数据契约）。
 - 搭建浅色高对比极简风格应用骨架，含桌面左侧导航、平板适配、手机底部导航，5 个核心入口 + 设置。
-- 顶部支持「游客体验模式」与「我的学习账号」切换，含本科大一~大四 / 研一~研三身份显示。
+- 顶部支持“游客体验模式”与“我的学习账号”切换，含本科大一~大四 / 研一~研三身份显示。
 - 完成统一调用层 `src/services/aiClient.ts` 与设置页：打通 DeepSeek 连通性测试；完成 Qwen-VL 配置表单与视觉请求封装，未填 Key 时自动启用视觉演示模式（Mock Demo）。
 - 写入本合规文档。
 
@@ -44,6 +44,38 @@
 **自检结果**
 - `npm run build`：TypeScript 编译与 Vite 打包均通过，零错误（仅有 chunk 体积提示，因 KaTeX 字体资源较大，后续阶段可按需拆包优化）。
 
+### 2026-12-13 · 第 2 阶段：三大学科选择 + 本/研调研 + 已学进度点选 + 定向摸底闭环
+
+**阶段目标**
+- 完成模块 2 的全部前置修复（5 项代码卫生问题）。
+- 扩充三大学科大纲至完整教学规模：金融学 8 章、高等数学 9 章、英语 CET-4 / CET-6 / IELTS 三子方向。
+- 实现 4 步极简摸底向导：选择学科 → 本/研与目标调研 → 勾选已学进度 → 5 题定向摸底与掌握度画像报告。
+- 摸底题由 DeepSeek 实时生成，未配置 Key 或请求失败时自动降级为本地示范题库；自动批改、掌握度初始化与报告生成为纯前端确定性计算。
+- 学习概览接入真实持久化数据，支持英语子方向切换。
+
+**完成内容**
+1. 前置修复（5 项）：`getChapters` 英语默认回退 `directions[0]`；修复 Overview / Mistakes 中 JSX 普通属性双反斜杠导致公式不渲染（改用 JS 字符串表达式）；清除全仓 7 处直角引号（全角方头括号）并统一为中文双引号；修复 Settings 保存时以 `ai.qwenVisionDemoMode` 作为真值、移除冗余 `GOAL_LABELS` 提示行及未使用 import；将 `idb` 从 devDependencies 迁移至 dependencies（运行时依赖）。
+2. 扩充 `src/data/curriculum.ts`：金融学 8 章 38 个知识点、高等数学 9 章 43 个知识点，英语保持 CET-4 / CET-6 / IELTS 三子方向共 13 个章节组 39 个知识点；新增 `progressKey`（学科 / 子方向隔离存储键）与 `isChapterLearned` 工具函数；`getChapters` 未传子方向时默认回退第一个子方向。
+3. 扩充数据契约 `src/types/study.ts`：`DiagnosticQuestion` 增加 `type / options / explanation / knowledgeName / userCorrectnessNote`；`DiagnosticSurvey` 增加 `painPoint`；新增 `AccountStudyData` 模型与 `createEmptyAccountStudyData()`。
+4. 扩展 `src/lib/storage.ts`：新增 `studyflow_study_data_v1` 键，按账号 id 隔离存储 `progressByKey / knowledgeByKey / diagnostics`（最近 10 条），提供 `loadAccountStudyData / saveAccountStudyData`。
+5. 新增 `src/data/diagnosticDemo.ts`：金融学 / 高等数学 / 英语三子方向的高质量本地示范题库（题目按“章节序号 + 知识点名称”在运行时解析到真实知识点 id，避免与大纲 id 硬耦合），仅从已学章节抽取 5 题，不足时循环补足。
+6. 在 `src/services/aiClient.ts` 新增 `generateDiagnosticQuiz`：构造限定已学范围的中文 Prompt 请求 DeepSeek 生成 5 道四选一单选；实现健壮 JSON 提取（兼容 Markdown 代码块、外层对象 / 数组）与题目规范化（校验知识点不超纲、答案索引规范化）；未配置 / 未启用 / 请求报错时自动降级本地示范题库并标注来源，不向上抛错。
+7. 新增 `src/lib/diagnostic.ts`：纯前端确定性算法——`gradeQuestion` 逐题判分、`buildMasteryFromDiagnostic` 按“答对 82~90 / 答错 35~45 且标记薄弱 / 已学未抽中按整体正确率估算 50~80”初始化全量 `KnowledgeNode[]`、`buildDiagnosticReport` 生成整体得分 + 各知识点得分 + 薄弱点 + 文字评估；定义 `DiagnosticQuizParams` 供组件与服务层共用。
+8. 改造 `src/store/AppContext.tsx`：挂载按账号隔离的 `studyData`，暴露 `getProgress / saveProgress / getKnowledgeNodes / saveDiagnosticResult / getLatestDiagnostic`；`getKnowledgeNodes` 优先返回持久化节点，游客未摸底时兼容展示演示数据，个人账号未摸底返回空数组（由页面引导）。
+9. 重写 `src/pages/SubjectDiagnostic.tsx` 为 4 步向导：顶部 4 步进度条、学科选择（含英语子方向）、年级（本科 / 研究生分组，个人账号修改同步账号资料）+ 目标 + 每日时长 + 痛点、进度勾选（已学 / 未学可视化与已学 / 未学知识点计数）、5 题作答（选项点击 + 作答进度）与诊断报告（得分、逐题复盘含正确答案高亮与解析、掌握度画像、薄弱点列表）；提供“查看上次报告 / 重新摸底 / 前往课表 / 查看概览”导航。
+10. 重写 `src/pages/Overview.tsx`：接入真实持久化数据，掌握度圆环仅统计已学知识点均值，展示已学知识点数、当前进度章节、薄弱知识点数与 Top 5；支持英语子方向切换；个人账号未摸底展示引导卡片。
+11. 同步更新 `src/data/demo.ts` 的 `getDemoMastery` 支持子方向参数。
+
+**解决的关键问题**
+- JSX 普通双引号属性不反转义：`text="$\\lim"` 会向 KaTeX 传入双反斜杠触发换行命令，改为 JS 字符串表达式 `text={'$\\lim'}` 后正确渲染。
+- 避免本地题库与大纲 id 硬耦合：示范题以“章节序号 + 知识点名称”引用，运行时解析真实 id，大纲扩充或调整 id 不会导致题库失配。
+- 大模型 JSON 不稳定：通过去除代码块围栏、截取首尾括号、逐字段类型校验与超纲知识点回退，保证解析失败时平滑降级而非崩溃。
+
+**自检结果**
+- `npm run build`：TypeScript 编译与 Vite 打包零错误（仅保留与第 1 阶段一致的 KaTeX 字体 chunk 体积提示，非阻塞）。
+- `npm run lint`（oxlint）：0 error，2 warning 均为第 1 阶段已存在于 Settings 的 `react/set-state-in-effect` 提示，本阶段新增代码零警告。
+- 开发服务器冒烟测试：`http://localhost:5173` 返回 200，`/src/main.tsx` 与 `/src/pages/SubjectDiagnostic.tsx` 模块均成功转换，应用挂载无运行时致命错误。
+
 ---
 
 ## 二、第三方开源依赖清单
@@ -57,7 +89,7 @@
 | react-router-dom | 7.18.7 | 客户端路由与导航 | MIT |
 | lucide-react | 1.91.0 | 极简图标库 | ISC |
 | katex | 0.19.1 | 数学公式渲染（行内 / 块级 LaTeX） | MIT |
-| idb | 8.0.4 | IndexedDB 轻量封装（后续阶段存放图片等大对象） | ISC |
+| idb | 8.0.4 | IndexedDB 轻量封装（运行时依赖，后续阶段存放图片等大对象） | ISC |
 | tailwindcss | 4.3.5 | 原子化 CSS 框架 | MIT |
 | @tailwindcss/vite | 4.3.5 | Tailwind v4 的 Vite 插件 | MIT |
 | @types/katex | 0.16.8 | KaTeX 类型声明 | MIT |
@@ -87,7 +119,7 @@
 ## 四、阶段进度
 
 - [x] 模块 1：极简应用骨架与模型配置
-- [ ] 模块 2：三大学科选择 + 本/研调研 + 已学进度点选与定向摸底
+- [x] 模块 2：三大学科选择 + 本/研调研 + 已学进度点选与定向摸底
 - [ ] 模块 3：动态排课与学习概览
 - [ ] 模块 4：错题试卷分析与课堂总结
 - [ ] 模块 5：出题考考我与平板触屏笔手写批改

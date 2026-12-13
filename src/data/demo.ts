@@ -1,6 +1,7 @@
 import { CURRICULUM_LIST, getAllKnowledge } from '@/data/curriculum'
 import { genId } from '@/data/defaults'
 import type {
+  EnglishDirection,
   KnowledgeNode,
   StudyPlan,
   StudyTask,
@@ -17,9 +18,9 @@ function hash01(str: string): number {
   return ((h >>> 0) % 1000) / 1000
 }
 
-/** 为游客模式生成某学科的示例掌握度画像（确定性） */
-export function getDemoMastery(subjectId: SubjectId): KnowledgeNode[] {
-  const nodes = getAllKnowledge(subjectId)
+/** 为游客模式生成某学科（可选子方向）的示例掌握度画像（确定性） */
+export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirection): KnowledgeNode[] {
+  const nodes = getAllKnowledge(subjectId, direction)
   return nodes.map((k) => {
     const score = Math.round(35 + hash01(k.id) * 60) // 35 - 95
     return {

@@ -27,7 +27,7 @@ export function Mistakes() {
           </div>
           <p className="mt-1.5 text-xs text-text-muted">KaTeX 行内与块级公式均可渲染，异常公式优雅降级。示例：</p>
           <div className="mt-2 rounded-md bg-surface-2 p-3 text-sm text-text">
-            <MathText text="不定积分基本公式：$\\int x^n\\,dx = \\dfrac{x^{n+1}}{n+1} + C\\ (n\\neq -1)$，以及 $\\int \\dfrac{1}{x}\\,dx = \\ln|x| + C$。" />
+            <MathText text={'不定积分基本公式：$\\int x^n\\,dx = \\dfrac{x^{n+1}}{n+1} + C\\ (n\\neq -1)$，以及 $\\int \\dfrac{1}{x}\\,dx = \\ln|x| + C$。'} />
           </div>
         </div>
       </div>

@@ -9,7 +9,10 @@
  */
 
 import { decryptApiKey } from '@/lib/crypto'
-import type { ModelConfig } from '@/types/study'
+import { genId, isModelConfigured } from '@/data/defaults'
+import { generateDemoQuiz } from '@/data/diagnosticDemo'
+import type { DiagnosticQuizParams } from '@/lib/diagnostic'
+import type { DiagnosticQuestion, ModelConfig } from '@/types/study'
 
 export interface ConnectivityResult {
   ok: boolean
@@ -74,7 +77,7 @@ export async function chatDeepSeek(
 ): Promise<string> {
   const apiKey = decryptApiKey(config.encryptedApiKey)
   if (!apiKey) {
-    throw new Error('尚未配置 DeepSeek API Key，请先到「设置与模型配置」填写。')
+    throw new Error('尚未配置 DeepSeek API Key，请先到“设置与模型配置”填写。')
   }
   const url = joinUrl(config.baseUrl, '/chat/completions')
   const res = await safeFetch(url, {
@@ -239,10 +242,155 @@ export function mockVisionAnalysis(imageDataUrl: string, prompt: string): string
     '  端点 $f(0)=2,\\ f(3)=2$，故最小值为 $\\boxed{-\\dfrac{1}{4}}$。',
     '',
     '四、知识点联动扣分',
-    '  - 关联知识点「函数单调性与极值」掌握度扣减 8 分。',
-    '  - 建议在「每日课表」中安排 15 分钟复盘该知识点。',
+    '  - 关联知识点“函数单调性与极值”掌握度扣减 8 分。',
+    '  - 建议在“每日课表”中安排 15 分钟复盘该知识点。',
     '',
     `（原始提示词摘要：${prompt.slice(0, 40)}${prompt.length > 40 ? '…' : ''}）`,
     '提示：待充值并配置通义千问 Qwen-VL API Key 后，此处将自动切换为实时识图批改，无需改动代码。',
   ].join('\n')
+}
+
+/* ===================== 摸底出题（DeepSeek 实时 + 本地示范兜底） ===================== */
+
+export interface GeneratedQuiz {
+  questions: DiagnosticQuestion[]
+  /** 题目来源：DeepSeek 实时出题 / 本地示范题库 */
+  source: 'deepseek' | 'demo'
+}
+
+interface RawQuestion {
+  stem?: unknown
+  knowledgeId?: unknown
+  knowledgeName?: unknown
+  options?: unknown
+  answer?: unknown
+  explanation?: unknown
+}
+
+/** 从模型返回文本中提取 JSON（兼容 Markdown 代码块包裹、外层数组或对象） */
+function extractJSON(text: string): unknown {
+  let s = text.trim()
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(s)
+  if (fenceMatch) s = fenceMatch[1].trim()
+  const first = s.search(/[{[]/)
+  if (first === -1) throw new Error('未在返回内容中找到 JSON')
+  s = s.slice(first)
+  const last = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'))
+  if (last !== -1) s = s.slice(0, last + 1)
+  return JSON.parse(s)
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v : v == null ? '' : String(v)
+}
+
+/** 将模型返回的原始题目规范化为 DiagnosticQuestion，并校验知识点不超纲 */
+function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): DiagnosticQuestion | null {
+  const stem = asString(raw.stem).trim()
+  if (!stem) return null
+  const optionsRaw = raw.options
+  const options = Array.isArray(optionsRaw)
+    ? optionsRaw.map((o) => asString(o)).filter((o) => o.length > 0)
+    : []
+  if (options.length < 2) return null
+
+  let answerIdx = -1
+  const ans = raw.answer
+  if (typeof ans === 'number' && Number.isInteger(ans)) {
+    answerIdx = ans
+  } else if (typeof ans === 'string' && /^\d+$/.test(ans.trim())) {
+    answerIdx = parseInt(ans.trim(), 10)
+  } else if (typeof ans === 'string' && ans.trim()) {
+    const idx = options.findIndex((o) => o.trim() === ans.trim())
+    if (idx >= 0) answerIdx = idx
+  }
+  if (answerIdx < 0 || answerIdx >= options.length) return null
+
+  const modelKId = asString(raw.knowledgeId).trim()
+  const modelKName = asString(raw.knowledgeName).trim()
+  const learned = params.learnedKnowledge
+  const k =
+    learned.find((x) => x.id === modelKId) ??
+    (modelKName ? learned.find((x) => x.name === modelKName) : undefined) ??
+    learned[0]
+  if (!k) return null
+
+  const explanation = asString(raw.explanation).trim()
+  return {
+    id: genId('dq'),
+    type: 'choice',
+    stem,
+    knowledgeId: k.id,
+    knowledgeName: k.name,
+    options,
+    answer: '',
+    correct: false,
+    referenceAnswer: String(answerIdx),
+    explanation: explanation || undefined,
+  }
+}
+
+function buildPrompt(params: DiagnosticQuizParams): string {
+  const scope = params.direction ? `${params.subjectLabel}（${params.directionLabel}）` : params.subjectLabel
+  const kList = params.learnedKnowledge
+    .map((k, i) => `${i + 1}. ${k.name}（章节：${k.chapterTitle}，知识点ID：${k.id}）`)
+    .join('\n')
+  return [
+    `你是一位经验丰富的${scope}教师，正在为${params.gradeLabel}学生做定向摸底诊断。`,
+    `学生当前目标：${params.goalLabel}。当前学到的章节终点为：${params.currentChapterTitle}。`,
+    params.painPoint ? `学生自述痛点：${params.painPoint}` : '',
+    `本次摸底必须严格限定在以下“已学知识点”范围内，绝不允许超纲：`,
+    kList,
+    `请生成 5 道四选一单选题。题干与解析可使用 $...$ 包裹的 LaTeX 公式。`,
+    `注意：在 JSON 字符串中，单个反斜杠需转义为两个反斜杠（如 \\lim 应写为 \\\\lim）。`,
+    `严格只返回 JSON，不要输出任何 JSON 之外的文字，格式如下：`,
+    `{`,
+    `  "questions": [`,
+    `    { "stem": "题干", "knowledgeId": "已学知识点ID", "knowledgeName": "知识点名称", "options": ["A","B","C","D"], "answer": 0, "explanation": "解析" }`,
+    `  ]`,
+    `}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * 生成 5 道定向摸底题。
+ * - DeepSeek 已配置且启用 → 调用真实模型；解析失败或请求报错 → 自动降级本地示范题库；
+ * - 未配置 / 未启用 / 游客无 Key → 直接使用本地示范题库。
+ */
+export async function generateDiagnosticQuiz(
+  params: DiagnosticQuizParams,
+  deepseek: ModelConfig,
+): Promise<GeneratedQuiz> {
+  if (isModelConfigured(deepseek)) {
+    try {
+      const raw = await chatDeepSeek(
+        deepseek,
+        [{ role: 'user', content: buildPrompt(params) }],
+        { temperature: 0.6, maxTokens: 2048 },
+      )
+      const parsed = extractJSON(raw)
+      const rawArr: unknown = Array.isArray(parsed)
+        ? parsed
+        : (parsed as { questions?: unknown })?.questions
+      const arr: unknown[] = Array.isArray(rawArr) ? rawArr : []
+      if (arr.length === 0) throw new Error('返回 JSON 结构异常（缺少 questions 数组）')
+      const questions: DiagnosticQuestion[] = []
+      for (const item of arr) {
+        const q = normalizeRawQuestion(item as RawQuestion, params)
+        if (q) questions.push(q)
+        if (questions.length >= 5) break
+      }
+      if (questions.length < 5) throw new Error(`有效题目不足 5 道（仅解析出 ${questions.length} 道）`)
+      return { questions: questions.slice(0, 5), source: 'deepseek' }
+    } catch (err) {
+      // 真实调用失败 → 降级示范题库，保证闭环可用，不向上抛出
+      console.warn('[generateDiagnosticQuiz] DeepSeek 出题失败，降级为本地示范题库：', err)
+    }
+  }
+
+  const learnedOrders = params.learnedChapters.map((c) => c.order)
+  const questions = generateDemoQuiz(params.subjectId, params.direction, learnedOrders, 5)
+  return { questions, source: 'demo' }
 }

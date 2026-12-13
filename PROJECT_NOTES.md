@@ -124,3 +124,23 @@
 - [ ] 模块 4：错题试卷分析与课堂总结
 - [ ] 模块 5：出题考考我与平板触屏笔手写批改
 - [ ] 模块 6：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
+
+---
+
+## 五、参赛交付核对
+
+### 5.1 关键开发截图（存于 `docs/screenshots/`）
+
+| 文件 | 内容 |
+| --- | --- |
+| `overview_initial.jpg` / `overview_back.jpg` | 第 1 阶段：学习概览与公式渲染 |
+| `settings_page.jpg` / `demo_output.jpg` | 第 1 阶段：双模型配置与视觉演示模式输出 |
+| `step1-subjects.jpg` | 第 2 阶段：三大学科（金融学 / 高等数学 / 英语）选择 |
+| `step2-survey.jpg` | 第 2 阶段：本/研年级、目标程度、每日时长与痛点调研 |
+| `step3-progress.jpg` | 第 2 阶段：高等数学大纲勾选至第 4 章“不定积分”（21 个已学 / 22 个未学知识点） |
+
+### 5.2 开发会话记录（交稿核对用）
+
+- 第 2 阶段 TRAE 会话 Session ID：`6b1e22bc42525207392c5205`
+- 对应提交：`d860f73`（模块 2 摸底诊断闭环 + 前置 5 项修复）
+- 第 2 阶段工作报告：`docs/collab/TRAE_REPORT.md`

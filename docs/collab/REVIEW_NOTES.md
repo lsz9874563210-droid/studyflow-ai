@@ -1,40 +1,33 @@
-# 第 1 阶段架构顾问审查记录（REVIEW_NOTES）
+# 架构顾问阶段审查记录（REVIEW_NOTES）
 
-- 审查日期：2026-12-13
-- 审查对象：`main` 分支第 1 阶段交付（对应 `docs/collab/TRAE_REPORT.md`）
-- 审查方式：完全只读审查源码与配置（严守比赛红线，未修改任何项目业务代码）
-- 总体结论：**验收通过（带 5 项轻度前置修复项，已合并入第 2 阶段任务单顺手修补）**
+> 严格遵守比赛合规红线：所有审查均为完全只读检查，未直接修改仓库任何业务代码与工程文件。
 
 ---
 
-## 一、核心合规与规格核对结果
+## 第 2 阶段审查记录（2026-12-13）
+
+- 审查对象：`main` 分支提交 `d860f73`（模块 2：三大学科摸底诊断闭环 + 5 项前置修复）
+- 总体结论：**高质量验收通过（核心闭环与安全规范 100% 达标；仅检出 3 处极轻度体验细节，并入第 3 阶段前置微修）**
+
+### 1. 核对结果汇总
 
 | 检查项 | 结果 | 核对依据 |
 | --- | --- | --- |
-| 彻底删除外部知识库与 PDF 导入 | 通过 | `package.json` 无 `pdfjs-dist`，全仓无“导入知识库/上传 PDF”入口与残留代码 |
-| 三大固定内置学科 | 通过 | `src/types/study.ts` 与 `src/data/curriculum.ts` 锁定 `finance`、`advanced_math`、`english`（含 `cet4` / `cet6` / `ielts`） |
-| 本/研年级硬性枚举 | 通过 | `GradeLevel` 严格限定 `undergrad_1`~`undergrad_4`、`grad_1`~`grad_3`，账号切换与设置页一致 |
-| 双模型配置与请求收口 | 通过 | 全仓无组件内散落 `fetch`，全部收口在 `src/services/aiClient.ts`；DeepSeek 连通性测试 + Qwen-VL 槽位与高保真 Mock 兜底齐备 |
-| 密钥安全与免登录体验 | 通过 | 全仓扫描无硬编码 API Key；首次打开免登录直接进入游客模式，本地账号 API Key 加密存储 |
-| 工程构建与合规建档 | 通过 | `tsc -b && vite build` 零错误；`PROJECT_NOTES.md` 已记录开发过程、开源依赖与外部服务说明 |
+| 第 1 阶段 5 项前置修复 | 全部通过 | `getChapters` 默认回退首方向；JSX 双反斜杠已修复（扫描 0 处）；全仓直角引号扫描 0 处；`Settings.tsx` 保存与冗余项已清理；`idb` 已迁入 `dependencies` |
+| 三大学科完整大纲 | 通过 | 金融学 8 章 38 知识点、高等数学 9 章 43 知识点、英语三子方向（CET-4/CET-6/IELTS）共 13 章节组 39 知识点，无外部知识库与 PDF 残留 |
+| AI 出题与降级兜底 | 通过 | `aiClient.ts` 统一收口 `generateDiagnosticQuiz`，限定已学范围出 5 题，具备健壮 JSON 提取、防超纲校验与本地示范题库（`diagnosticDemo.ts`）无缝降级 |
+| 批改、持久化与概览联动 | 通过 | `diagnostic.ts` 纯前端确定性判分与掌握度初始化；LocalStorage 按 `accountId` 隔离持久化；`Overview.tsx` 已真实联动已学掌握度、进度章节与英语子方向切换 |
+| 安全与构建 | 通过 | 0 硬编码 Key、0 散落 `fetch`、`tsc -b && vite build` 零错误、`oxlint` 零 error 且新增代码零 warning |
+
+### 2. 检出的 3 处轻度体验细节（列入第 3 阶段前置微修）
+
+1. **游客模式调研年级无法切换**：`src/pages/SubjectDiagnostic.tsx:120-123` 的 `handleGradeChange` 在 `activeAccount.isGuest` 时直接跳过，且后续出题与报告直接读取 `activeAccount.grade`，导致评委在免登录游客模式下点击切换本/研年级不生效。建议引入局部 `surveyGrade` 状态，个人账号修改同步回写账号资料，游客模式修改也立即生效于本次摸底与报告。
+2. **首次进入 `/subject` 未自动回填上次已选进度**：`src/pages/SubjectDiagnostic.tsx:81` 初始化 `currentChapterId` 为 `null`，仅在手动切换学科/子方向时才读 `getProgress`，用户从 `/overview` 回到 `/subject` 时默认学科上次勾选的章节不会自动回显。
+3. **删除账号未清理学习状态缓存**：`src/store/AppContext.tsx:114-122` 的 `deleteAccount` 仅删除账号列表项，建议顺手清理 `studyStore[id]` 避免残留孤儿数据。
 
 ---
 
-## 二、检出的 5 处轻度瑕疵（纳入第 2 阶段前置修复项）
+## 第 1 阶段审查记录（2026-12-13）
 
-1. **英语大纲预览为空（功能瑕疵）**：
-   - `src/data/curriculum.ts:106-110` 的 `getChapters(subjectId, direction)` 在学科含 `directions` 且 `direction` 未传时，执行 `c.direction === undefined` 过滤返回空数组；
-   - `src/pages/SubjectDiagnostic.tsx:13` 调用 `getChapters(subject)` 未传子方向，导致点击“英语”卡片时大纲列表为空。
-2. **KaTeX 公式 JSX 双反斜杠转义瑕疵**：
-   - `src/pages/Overview.tsx:145,147` 在 JSX 普通双引号字符串属性中写入 `text="...$\\lim...$"`（实际写了双反斜杠 `\\lim`、`\\int`）。JSX 普通双引号属性不会把 `\\` 转义为单 `\`，会原样传给 KaTeX 导致渲染异常（需同步排查 `src/pages/Mistakes.tsx`）。
-3. **文案残留 7 处直角引号（规范瑕疵）**：
-   - `AGENTS.md` 规定全站界面与文档严禁使用直角引号，实查以下 7 处需统一替换为中文双引号或不加引号：
-     - `src/pages/Overview.tsx:156`
-     - `src/pages/Settings.tsx:172`、`src/pages/Settings.tsx:313`
-     - `src/services/aiClient.ts:77`、`src/services/aiClient.ts:242`、`src/services/aiClient.ts:243`
-     - `PROJECT_NOTES.md:17`
-4. **设置页保存 DeepSeek 时的状态串联与冗余提示**：
-   - `src/pages/Settings.tsx:103` 保存 DeepSeek 时传入了未保存的 Qwen 表单本地状态 `qwDemo || !qwKey`，应改为保留原 `ai.qwenVisionDemoMode`；
-   - `src/pages/Settings.tsx:421` 的 `GOAL_LABELS` 提示文案与安全说明无关，建议移除以保持界面极简。
-5. **依赖分组规范**：
-   - `package.json` 中 `idb` 当前位于 `devDependencies`，建议移至 `dependencies`（运行态依赖）并同步更新 `PROJECT_NOTES.md`。
+- 审查对象：`main` 分支第 1 阶段交付（模块 1：极简应用骨架与双模型配置）
+- 总体结论：**验收通过**（当时检出的 5 项轻度瑕疵已在 `d860f73` 中全部修补完成）。

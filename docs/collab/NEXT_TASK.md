@@ -1,131 +1,106 @@
-# 第 2 阶段任务单（NEXT_TASK）— 前置微修 + 三大学科完整大纲 + 本/研调研 + 已学进度点选 + DeepSeek 定向摸底
+# 第 3 阶段任务单（NEXT_TASK）— 3 项体验微修 + 动态排课引擎 + 每日打卡反哺掌握度与首页概览联动
 
 - 签发日期：2026-12-13
-- 对应模块：模块 2（前置微修 + 学科与摸底诊断闭环）
+- 对应模块：模块 3（动态排课与学习概览联动）
 - 赛事截止日：2026-12-25（剩余 12 天）
 
 > **TRAE CN 省积分操作指引（3500 积分预算必看）**
-> - **是否新开 TRAE 会话**：**强烈建议新开一个干净的 TRAE 会话**再发送“拉取并执行 NEXT_TASK”，切断第 1 阶段超长上下文，大幅节省积分。
-> - **建议模型档位**：本阶段包含三大学科完整大纲、4 步交互向导、DeepSeek 结构化 JSON 出题与降级兜底、以及掌握度持久化联动首页概览，建议先用 **主力强编程档模型** 一次成型；若完成后仅需修补个别样式或文案小问题，再切回 **轻量/快速档模型**。
-> - **范围红线**：严格只完成本任务单内的【前置修复项】与【模块 2】，**不越界实现**第 3 阶段（动态排课算法）或第 4/5 阶段（错题识图、课堂总结、触屏笔画板）；**严禁引入任何外部知识库或 PDF 解析依赖**。
+> - **是否新开 TRAE 会话**：**强烈建议新开一个干净的 TRAE 会话**再发送执行提示词，彻底切断第 2 阶段超长上下文，最省积分。
+> - **建议模型档位**：本阶段涉及 DeepSeek 动态排课 JSON 协议、本地智能动态排课兜底算法、每日打卡反哺掌握度双向联动以及 `DailyPlan.tsx` / `Overview.tsx` 交互重构，建议使用 **主力强编程档模型** 一次做齐；完成后如仅微调小样式再切回 **轻量/快速档**。
+> - **范围红线**：严格只完成本任务单内的【前置微修】与【模块 3】，**不越界实现**第 4 阶段（错题图片分析、课堂总结）或第 5/6 阶段（出题考考我、手写画板、PWA/Electron）；**严禁引入任何外部知识库或 PDF 解析依赖**。
 
 ---
 
-## 一、前置修复项（顺手修补第 1 阶段 5 处轻度瑕疵）
+## 一、前置微修（顺手修补第 2 阶段 3 处体验细节，约 2 分钟）
 
-1. **修复英语大纲默认传参为空**：
-   - 修改 `src/data/curriculum.ts` 中 `getChapters(subjectId, direction)`：当 `curriculum.directions` 存在且未传 `direction` 时，默认回退为第一个子方向（`curriculum.directions[0]`，即 `cet4`），确保不会返回空数组。
-2. **修复 JSX 字符串双反斜杠导致的 KaTeX 渲染问题**：
-   - 检查 `src/pages/Overview.tsx`（第 145、147 行）以及 `src/pages/Mistakes.tsx` 中所有传给 `<MathText text=... />` 的公式文本；
-   - 注意：JSX 普通双引号属性 `text="\\lim"` 不会反转义，必须改为 JS 字符串表达式 `text={'示例：洛必达法则 $\\lim_{x\\to 0}\\dfrac{\\sin x}{x}=1$...'}` 或普通属性单反斜杠，确保浏览器中 KaTeX 渲染为真实数学符号而非纯文本换行。
-3. **清理全仓 7 处直角引号**：
-   - 按 `AGENTS.md` 排版要求，将以下 7 处的直角引号统一替换为中文双引号或直接去掉（同时自检本阶段新增代码与文档，确保零直角引号）：
-     - `src/pages/Overview.tsx:156`
-     - `src/pages/Settings.tsx:172`、`src/pages/Settings.tsx:313`
-     - `src/services/aiClient.ts:77`、`src/services/aiClient.ts:242`、`src/services/aiClient.ts:243`
-     - `PROJECT_NOTES.md:17`
-4. **修复设置页保存状态小瑕疵**：
-   - `src/pages/Settings.tsx:103` 保存 DeepSeek 配置时，保持原有 `ai.qwenVisionDemoMode`，不要用未保存的表单状态 `qwDemo || !qwKey` 顺带覆盖；
-   - 移除 `src/pages/Settings.tsx:421` 冗余的 `GOAL_LABELS` 提示行及未使用 import，保持安全说明简洁。
-5. **调整 `idb` 依赖分组**：
-   - 将 `package.json` 中的 `idb` 从 `devDependencies` 移至 `dependencies`，并同步更新 `PROJECT_NOTES.md` 的依赖表。
+1. **允许游客模式在摸底调研中切换本/研年级（`src/pages/SubjectDiagnostic.tsx`）**：
+   - 新增局部状态 `surveyGrade`（默认取 `activeAccount.grade`，并在切换账号时同步重置）；
+   - 第 2 步年级选择器绑定 `surveyGrade`：个人账号修改时同时调用 `updateActiveAccount({ grade: g })`；游客模式修改时更新 `surveyGrade` 并在本次出题参数与 `DiagnosticResult.survey.grade` 中生效，保证评委免登录也能流畅体验本科/研究生切换。
+2. **自动回填当前学科已保存的进度（`src/pages/SubjectDiagnostic.tsx`）**：
+   - 初始加载以及切换账号时，自动根据当前 `subjectId` + `effDirection` 调用 `getProgress(...)` 回填 `currentChapterId`，避免从其他页面返回 `/subject` 后上次勾选的章节进度丢失显示。
+3. **删除本地账号时同步清理学习数据（`src/store/AppContext.tsx`）**：
+   - 在 `deleteAccount(id)` 中同步移除 `studyStore[id]`，避免删除账号后 LocalStorage 留下无主数据。
 
 ---
 
-## 二、第 2 阶段核心功能需求（模块 2：三大学科 + 本/研调研 + 已学进度点选 + 定向摸底）
+## 二、第 3 阶段核心功能需求（模块 3：动态排课与学习概览联动）
 
-### 2.1 完善三大固定内置结构化学科大纲（`src/data/curriculum.ts`）
-在保持现有 ID 命名风格兼容的前提下，丰富三大内置大纲，使其完整覆盖本科与研究生高频考点：
-- **金融学（`finance`）**：扩充至 8 章，涵盖：
-  1. 货币与货币制度
-  2. 利率、现值与收益率曲线
-  3. 金融市场与金融工具
-  4. 公司金融与资本结构（NPV/IRR、WACC、MM 定理、股利政策）
-  5. 投资学与资产组合（均值方差模型、CAPM、有效市场假说）
-  6. 固定收益与衍生品基础（久期与凸性、远期/期货、期权定价基础）
-  7. 商业银行与风险管理（资产负债管理、巴塞尔协议）
-  8. 中央银行、货币政策与国际金融（三大工具、传导机制、汇率决定理论）
-- **高等数学（`advanced_math`）**：扩充至 9 章，涵盖：
-  1. 函数与极限
-  2. 导数与微分
-  3. 微分中值定理与导数应用
-  4. 不定积分
-  5. 定积分
-  6. 定积分的应用
-  7. 多元函数微积分（偏导数、全微分、二重积分）
-  8. 无穷级数（正项级数判敛、幂级数与泰勒展开）
-  9. 常微分方程
-- **英语（`english`）**：保留 3 个子方向 `cet4`（大学英语四级）、`cet6`（大学英语六级）、`ielts`（雅思 IELTS），每个子方向保留清晰有序的 4~5 个章节及核心知识点。
+### 2.1 数据契约微扩充与持久化（`src/types/study.ts`、`src/lib/storage.ts`、`src/store/AppContext.tsx`）
+在保持现有类型向后兼容的前提下做最小扩充：
+- `StudyTask` 可选补充字段：
+  - `chapterTitle?: string`
+  - `knowledgeName?: string`
+  - `description?: string`（一句话具体学习建议，如“结合例题重做 3 道换元积分基础题”）
+  - `masteryDeltaApplied?: number`（记录本次打卡是否已反哺过掌握度，确保反复勾选/取消勾选时对称加减，杜绝无限刷分）
+- `StudyPlan` 可选补充字段：
+  - `source?: 'deepseek' | 'demo'`（标注“DeepSeek 实时定制”或“本地智能排课演示”）
+  - `strategyNote?: string`（一句话排课策略说明，解释如何分配“补已学薄弱点”与“顺延推进未学章节”）
+  - `currentChapterTitle?: string`（排课时的已学进度基准）
+- `AccountStudyData` 增加字段：
+  - `plansByKey: Record<string, StudyPlan>`（按 `progressKey(subjectId, direction)` 存储每个学科/英语子方向最新课表；注意在 `createEmptyAccountStudyData()` 与 `loadStudyStore()` 读取旧数据时做 `plansByKey: data.plansByKey ?? {}` 向后兼容，绝不让老数据崩溃）。
+- `AppContext` 新增方法：
+  - `getStudyPlan(subjectId, direction?)`: 优先返回当前账号持久化的真实课表；若为游客模式且尚未亲自生成该学科课表，可兼容返回示范课表（或直接允许游客一键动态生成并持久化覆盖）；
+  - `saveStudyPlan(plan)`: 按 `progressKey` 持久化当前账号的新课表；
+  - `toggleStudyTask(subjectId, direction, taskId)`: 切换某条任务的 `completed` 状态，并执行**打卡反哺掌握度闭环联动**：
+    - **若任务为 `review` 或 `practice` 且绑定了 `knowledgeId`**：
+      - 从未完成 → 完成：给对应 `KnowledgeNode.masteryScore` 增加 `+5`（封顶 `95`），若提升后 `>= 60` 则将 `isWeak` 置为 `false`，更新 `lastPracticedAt`，并在任务上记录 `masteryDeltaApplied`；
+      - 从完成 → 取消完成：按记录的 `masteryDeltaApplied` 对称回退（最低不低于 0，低于 60 恢复 `isWeak = true`），防止刷分。
+    - **若任务为 `new_chapter` 且绑定了 `chapterId`**：
+      - 当该章节下的 `new_chapter` 任务勾选完成时，若对应章节知识点尚未标记 `isLearned`，将其激活为 `isLearned = true`、初始掌握度 `60` 分（取消勾选时若仅因该打卡激活可对称回退或保持清晰可预期行为），让首页概览的“已学知识点数”与“整体掌握度”实时响应！
 
-### 2.2 数据契约微扩充与按账号隔离的本地持久化（`src/types/study.ts`、`src/lib/storage.ts`、`src/store/AppContext.tsx`）
-- 在 `src/types/study.ts` 中向后兼容补充必要字段：
-  - `DiagnosticQuestion` 增加：`type: 'choice' | 'short'`、`options?: string[]`（选择题 4 选项）、`explanation?: string`（解析，支持 LaTeX）、`knowledgeName?: string`、`userCorrectnessNote?: string`；
-  - `DiagnosticSurvey` 增加可选字段：`painPoint?: string`（学生自述薄弱点或备考痛点）；
-  - 定义按账号存储的学习状态模型 `AccountStudyData`：
-    - `progressByKey: Record<string, LearningProgress>`（key 如 `advanced_math`、`finance`、`english:cet4`、`english:cet6`、`english:ielts`）；
-    - `knowledgeByKey: Record<string, KnowledgeNode[]>`（存放各学科/子方向最新掌握度画像）；
-    - `diagnostics: DiagnosticResult[]`（保留最近 10 次摸底记录，便于复盘）。
-- 在 `src/lib/storage.ts` 新增 LocalStorage 持久化键（如 `studyflow_study_data_v1`），按 `accountId` 隔离读写。
-- 在 `src/store/AppContext.tsx` 中挂载当前激活账号的 `studyData` 与操作方法：
-  - `getProgress(subjectId, direction?)` / `saveProgress(progress)`
-  - `getKnowledgeNodes(subjectId, direction?)`（优先返回当前账号已持久化的节点；若游客尚未自定义摸底，可兼容展示演示数据）
-  - `saveDiagnosticResult(result, updatedNodes)`（同时落盘诊断报告与最新 `KnowledgeNode[]`）
+### 2.2 统一 AI 动态排课服务 + 本地确定性智能排课引擎（`src/services/aiClient.ts` + `src/lib/planner.ts`）
+- **新增 `src/lib/planner.ts`（纯前端确定性智能排课引擎，零网络依赖）**：
+  - 定义 `StudyPlanParams`：包含 `grade`、`gradeLabel`、`subjectId`、`subjectLabel`、`direction`、`directionLabel`、`totalDays`（3~30）、`dailyMinutes`（20~240）、`goal`（`pass` / `proficient` / `master`）、`currentChapterId`、`currentChapterTitle`、`learnedWeakNodes`（按 `masteryScore` 从低到高排序的已学薄弱知识点）、`unlearnedChapters`（当前进度之后待学的新章节列表）、`allChapters`；
+  - 实现 `buildLocalStudyPlan(params, accountId): StudyPlan`：
+    - 绝非写死静态数组，而是**真正根据用户的 `totalDays`、`dailyMinutes`、`goal`、已学薄弱点与未学章节动态编排每天任务**：
+      - 前段天数（约前 35%~45%，视薄弱点数量动态调整）优先编排 `review`（复盘已学薄弱知识点，按掌握度由低到高）+ `practice`（薄弱点巩固练习）；
+      - 中后段天数按章节先后顺序顺延编排 `new_chapter`（未学章节推进），每推进 1~2 章穿插 `practice`（阶段综合自测）；
+      - 若用户已经学完全部章节（无未学章节），则按目标程度编排“薄弱点攻坚 + 全真章节综合冲刺”；
+      - 每天任务总时长紧密贴合用户输入的 `dailyMinutes`（误差不超过 ±10 分钟），且每条任务带有具体的中文标题与一句话执行建议 `description`；
+      - 自动生成精准的中文 `strategyNote`（例如：“已针对本科大二高数画像：前 3 天优先修补 4 个已学薄弱点，第 4~7 天顺延推进定积分至常微分方程，每日约 60 分钟”）。
+- **在 `src/services/aiClient.ts` 新增 `generateStudyPlan(params, deepseek, accountId)`**：
+  - 所有请求统一收口于 `aiClient.ts`，**禁止组件里散落 `fetch`**；
+  - 当 `isModelConfigured(deepseek)` 为真时：构造结构化 Prompt 发给 DeepSeek，要求结合本/研年级、已学进度终点、薄弱知识点清单、未学章节清单、总天数、每日时长和目标程度，返回严格 JSON 格式的 `strategyNote` 与 `tasks` 数组（限定 `chapterId` 与 `knowledgeId` 必须来自传入清单）；
+  - 复用 `extractJSON` 清洗解析，并对 `dayIndex`（`1..totalDays`）、`type`、`minutes`、`chapterId`/`knowledgeId` 做严格合法性校验；
+  - 若 DeepSeek 未配置/未启用（含游客模式）、请求失败或返回结构不合规，**自动平滑降级调用 `buildLocalStudyPlan`**，标注 `source: 'demo'`，确保零报错、秒出高质量动态课表！
 
-### 2.3 统一 AI 摸底出题与批改服务（`src/services/aiClient.ts` + `src/data/diagnosticDemo.ts`）
-- 所有大模型请求继续严格收口在 `src/services/aiClient.ts`，**禁止在组件里写 `fetch`**。
-- 新增 `generateDiagnosticQuiz(config, params)`：
-  - 入参：账号的 `deepseek` 配置、本/研年级（如“本科 大二”）、学科（及英语子方向）、用户勾选的**已学章节列表与已学知识点列表**、目标程度与可选痛点；
-  - 要求 DeepSeek 返回严格 JSON 格式的 **5 道摸底题**（建议 4 道四选一单选题 + 1 道简答/概念小推导题，或者 5 道高质量单选题以确保自动客观批改稳定零误差；题目必须**严格限定在已学知识点范围内，绝不超纲**，高数与金融题合理使用 `$...$` KaTeX 公式）；
-  - 实现健壮的 JSON 清洗提取逻辑（兼容模型可能包裹 Markdown 代码块的情况）和字段校验；
-  - **高保真本地示范题库兜底（`src/data/diagnosticDemo.ts`）**：
-    - 为金融学、高等数学、英语（CET-4/CET-6/IELTS）准备覆盖各章节的精选本地示范题池；
-    - 当处于游客模式、未填写 DeepSeek API Key、DeepSeek 未启用或请求报错时，自动从用户**已学章节**中筛选 5 道对应题目生成诊断卷，并在界面清晰标注“演示题库模式（配置 DeepSeek API Key 可解锁实时动态出题）”；如果已填 DeepSeek Key 且启用，优先走真实 DeepSeek 调用并标注“DeepSeek 实时出题”。
-- 自动批改与掌握度初始化算法（纯前端确定性计算 + 可选 DeepSeek 一句话总结/本地智能总结）：
-  - 提交 5 题后立即逐题判分，生成 `DiagnosticReport`（`overallScore`、`knowledgeScores`、`weakKnowledgeIds`、`summary`）；
-  - 根据勾选的 `currentChapterId` 更新该学科所有 `KnowledgeNode`：
-    - 未学章节：`isLearned = false`、`masteryScore = 0`、`isWeak = false`；
-    - 已学章节：`isLearned = true`；被抽中且答对的知识点赋 `82~90` 分，答错赋 `35~45` 分并设 `isWeak = true`；同属已学但未被本次 5 题抽中的知识点按本次整体正确率给初始估算分（如 `50 + Math.round(accuracy * 30)`，低于 60 标 `isWeak = true`），并记录 `lastPracticedAt`。
+### 2.3 完整重构 `src/pages/DailyPlan.tsx`（定制排课 + 每日打卡 + 实时联动）
+保持极简浅色高对比风格，兼顾桌面端与移动端可读性：
+1. **顶部学科与子方向选择器**：
+   - 支持切换 金融学 / 高等数学 / 英语；选英语时显示 `CET-4` / `CET-6` / `IELTS` 子方向切换器。
+2. **当前学科画像摘要条**：
+   - 一眼展示：本/研年级、当前已学进度（例如“已学至：第 4 章 不定积分”或“尚未摸底”）、已识别薄弱点数、剩余未学章节数；
+   - 若该学科尚未做摸底，给出友好轻量提示（“尚未完成摸底，可先一键生成入门排课，或去摸底以精准针对薄弱点排课”）+ 跳转 `/subject` 链接，不阻断排课体验。
+3. **排课参数定制卡片（支持折叠/展开“调整参数重新排课”）**：
+   - **学习总天数**：快捷按钮（7 天 / 14 天 / 21 天 / 30 天）+ 自定义数字输入框（限制 3~30 天）；
+   - **每日投入时长**：快捷按钮（30 / 60 / 90 / 120 分钟）+ 自定义数字输入框（限制 20~240 分钟）；
+   - **目标掌握程度**：三档单选卡片（通过/及格、熟练掌握、精通/冲高分）；
+   - **主操作按钮**：“生成专属每日课表”（点击时展示加载态；生成后自动收起定制表单并平滑展示新课表，显示来源徽章“DeepSeek 实时定制”或“智能演示排课”）。
+4. **每日课表看板与交互打卡**：
+   - **顶部统计与总进度条**：展示已完成任务数 / 总任务数、完成百分比进度条、总天数、每日目标分钟数、目标程度以及 `strategyNote` 排课策略说明；
+   - **轻量筛选条**：支持“全部 / 仅看未完成 / 仅看复盘薄弱点 / 仅看推进新课”；
+   - **按天任务卡片**：
+     - 每天卡片显示“第 X 天”、当天总分钟数、当天完成状态（全部勾选后显示绿色“已完成”角标）；
+     - 每条任务支持点击复选框直接打卡勾选/取消，勾选时有清晰删除线与完成反馈，并展示任务类型徽章（`复盘薄弱点` / `推进新课` / `专项练习`）、分钟数、关联知识点/章节名与一句 `description` 建议；
+     - 当勾选任务触发掌握度提升时，在页面上方或卡片旁给出极简轻提示（如“已打卡，关联知识点掌握度 +5 分”），体现强闭环感！
 
-### 2.4 完整改造 `src/pages/SubjectDiagnostic.tsx`（极简 4 步向导闭环）
-保持 Notion / Apple 浅色高对比极简风，顶部清晰展示 4 步进度指示条，支持随时上一步修改或重新摸底：
-1. **第 1 步 · 选择学科**：金融学 / 高等数学 / 英语（选英语时展开 `CET-4` / `CET-6` / `IELTS` 子方向切换卡片）。
-2. **第 2 步 · 本/研年级与学习调研**：
-   - 必填**学段与年级**下拉/分组选择（严格仅限本科大一~大四、研究生研一~研三）；个人账号修改年级时同步更新账号资料；
-   - 选择**目标程度**（通过/及格、熟练掌握、精通/冲高分）与**每日可用时长**（例如 30/60/90/120 分钟快捷选项或数字输入）；
-   - 可选填写 1 句当前基础或学习痛点（如“换元积分总是找不到凑微分方向”）。
-3. **第 3 步 · 在总大纲中勾选“当前学到了哪一部分”**：
-   - 完整列出该学科（及子方向）的所有有序章节与下属知识点标签；
-   - 用户点击某一章（例如高数第 4 章“不定积分”）作为当前已学进度终点；
-   - 视觉清晰区分：**第 1~4 章显示“已学 · 纳入摸底范围”**，**第 5~9 章显示“未学 · 留待排课顺延”**；
-   - 顶部汇总条显示“已选进度：截至第 X 章 · 共 M 个已学知识点 / N 个未学知识点”，并提供快捷按钮“开始定向摸底（5 题）”。
-4. **第 4 步 · 5 题定向摸底作答与诊断报告**：
-   - 展示清晰题目卡片（KaTeX 公式正常渲染）、关联章节/知识点标签、选项点击交互与作答进度（1/5 ~ 5/5）；
-   - 点击“提交并生成诊断报告”后，展示：
-     - 总体得分与已学范围覆盖说明（明确标注“本次测试仅覆盖已学章节”）；
-     - 逐题对错复盘、标准答案与解析；
-     - 初始掌握度画像与识别出的薄弱知识点列表；
-     - 两个顺畅跳转入口：“查看学习概览”（`/overview`）与“前往制定专属课表”（`/plan`，为第 3 阶段铺路）。
-   - 若当前账号在该学科已有历史摸底记录，在页面顶部或报告区提供“查看上次报告”与“重新调整进度并摸底”入口。
-
-### 2.5 首页概览真实数据联动（`src/pages/Overview.tsx`）
-- 当当前账号（无论个人账号还是游客账号）在某学科完成摸底后，`Overview.tsx` 必须优先读取该账号持久化的真实 `KnowledgeNode[]` 与 `LearningProgress` 展示：
-  - 整体掌握度圆环（仅统计已学知识点均值）；
-  - 已学知识点数、当前进度章节名称、薄弱知识点数与薄弱 Top 5 列表；
-  - 英语学科支持在概览页同步切换子方向（`CET-4` / `CET-6` / `IELTS`）查看画像；
-- 游客账号在尚未亲自做新摸底前，继续展示内置示范数据确保评委开箱可见内容；个人账号未摸底前展示清晰的引导卡片跳转 `/subject`。
+### 2.4 升级 `src/pages/Overview.tsx`（首页概览接入课表进度联动）
+- 在 `Overview.tsx`（薄弱知识点卡片附近）新增**“当前学习计划与今日打卡”**紧凑卡片：
+  - 若当前学科（及英语子方向）已有课表：展示课表完成进度条（`已完成 / 总任务数`、`X%`）、排课策略摘要，以及最多 **3 条下一批待完成任务**（支持在首页直接点击复选框打卡，打卡后上方掌握度圆环与已学/薄弱统计**实时同步更新**！），右侧附“查看完整课表”链接跳转 `/plan`；
+  - 若尚未生成课表：展示简洁空状态引导按钮“去定制专属课表”（跳转 `/plan`）。
 
 ---
 
 ## 三、本阶段自检与交接标准
 
-1. **构建与静态检查**：运行 `npm run build`（`tsc -b && vite build`）和 `npm run lint`，零报错。
+1. **构建与静态检查**：运行 `npm run build`（`tsc -b && vite build`）和 `npm run lint`，零 error，新增代码零 warning。
 2. **核心链路自测（必做）**：
-   - 无 Key 游客模式：进入“学科与摸底” → 选“高等数学” → 确认年级枚举仅含本科大一~大四与研一~研三 → 勾选学到“第 4 章 不定积分” → 验证 1~4 章标为已学、5~9 章标为未学 → 生成 5 道演示摸底题（确认无第 5~9 章超纲题、KaTeX 公式无乱码无双反斜杠残留）→ 提交查看报告 → 切回“学习概览”确认掌握度与薄弱点已真实联动刷新；
-   - 英语子方向切换：`CET-4` / `CET-6` / `IELTS` 均正常展示大纲、勾选进度并出题；
-   - 新建本地账号：完成摸底并刷新浏览器，验证进度与掌握度持久保留，且切回游客账号时数据隔离互不污染；
-   - （如有配置 DeepSeek Key）实测一次真实 DeepSeek 出题并确认 JSON 稳定解析；若本机无 Key，在报告中如实标注。
-3. **合规与安全复查**：
-   - 全仓确认无硬编码 API Key、无 `pdfjs-dist`、无直角引号、无组件内散落 `fetch`；
-   - 更新 `PROJECT_NOTES.md`（补充第 2 阶段开发过程、解决的问题与最新依赖清单）；
-   - 更新 `docs/collab/TRAE_REPORT.md`（记录本阶段新增/修改文件、构建结果、自测情况、DeepSeek 出题与降级机制说明）；
-   - 执行 `git add`、`git commit`、`git push origin main`。
+   - **前置微修复查**：游客模式在 `/subject` 第 2 步切换“研究生 研一”可正常生效；回到 `/subject` 时上次已选章节进度自动回填；
+   - **动态排课闭环**：先在 `/subject` 选高等数学并勾选到“第 4 章 不定积分”完成 5 题摸底 → 跳到 `/plan` 设定“10 天 / 每日 60 分钟 / 熟练掌握”生成课表 → 确认前几天包含已学薄弱点 `review`、中后段顺延推进第 5~9 章 `new_chapter`；
+   - **打卡与掌握度实时联动**：勾选 2 条带 `knowledgeId` 的 `review` 任务 → 回到 `/overview` 确认掌握度圆环、薄弱点分数与首页课表进度条同步更新；再取消勾选确认分数对称回退不刷分；刷新浏览器确认课表与打卡状态持久保留；
+   - **英语子方向与账号隔离**：切到英语 `IELTS` 生成课表，再新建本地账号确认数据互不串号；
+   - **安全与排版红线**：全仓确认 0 硬编码 API Key、0 散落 `fetch`、0 `pdfjs-dist`、0 直角引号。
+3. **报告与提交**：
+   - 更新 `PROJECT_NOTES.md`（追加第 3 阶段开发记录、解决的问题与阶段勾选进度）；
+   - 更新 `docs/collab/TRAE_REPORT.md`（记录本阶段改动、构建与自测结果、DeepSeek 排课与本地引擎降级说明）；
+   - 复查无凭据泄露后 `git add`、`git commit`、`git push origin main`。

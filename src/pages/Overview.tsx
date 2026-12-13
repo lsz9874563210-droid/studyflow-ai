@@ -116,6 +116,7 @@ export function Overview() {
     toggleStudyTask,
     quizDrafts,
     diagnosticDrafts,
+    setActiveAccount,
   } = useApp()
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
   const [engDirection, setEngDirection] = useState<EnglishDirection>('cet4')
@@ -274,6 +275,26 @@ export function Overview() {
           )}
         </div>
       </section>
+
+      {isBlank && !activeAccount.isGuest && (
+        <section className="card flex flex-wrap items-center justify-between gap-3 border-accent/30 bg-accent-soft/30">
+          <div className="min-w-0 flex-1">
+            <h3 className="inline-flex items-center gap-2 font-semibold text-text">
+              <Sparkles size={16} className="text-accent" /> 先看看 7 天示例学习档案
+            </h3>
+            <p className="mt-1 text-sm leading-relaxed text-text-muted">
+              用一个大一学生连续学习 7 天的完整记录，1 分钟看懂五态掌握地图、错题、课堂总结与课表；示例数据与你的个人账号完全隔离，随时可切回从零开始。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary shrink-0"
+            onClick={() => setActiveAccount('guest')}
+          >
+            体验 7 天示例学习档案 <ArrowRight size={14} />
+          </button>
+        </section>
+      )}
 
       {/* 第一屏动态主任务卡 */}
       <section className="card space-y-4 border-accent/30">

@@ -107,6 +107,24 @@ function bump(map: Map<string, number>, key: string): void {
   map.set(key, readCount(map, key) + 1)
 }
 
+/** 回滚一次计数（下限保底 0），用于上游失败 / 超时 / 空回复时“失败不白扣” */
+function unbump(map: Map<string, number>, key: string): void {
+  map.set(key, Math.max(0, readCount(map, key) - 1))
+}
+
+/** 上游返回体是否包含有效 choices[0].message.content */
+function hasValidCompletion(bodyText: string): boolean {
+  try {
+    const data = JSON.parse(bodyText) as {
+      choices?: Array<{ message?: { content?: unknown } }>
+    }
+    const content = data?.choices?.[0]?.message?.content
+    return typeof content === 'string' && content.trim().length > 0
+  } catch {
+    return false
+  }
+}
+
 /* ---------------- 响应与校验工具 ---------------- */
 
 const CORS_HEADERS: Record<string, string> = {
@@ -351,7 +369,7 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
     payload.response_format = { type: 'json_object' }
   }
 
-  // 先计数再请求：避免并发瞬间超发（失败请求也计入，防止恶意刷接口探测）
+  // 先计数再请求：避免并发瞬间超发；上游失败 / 超时 / 空回复会立即回滚，失败不白扣额度
   if (!bypass) {
     bump(visitorCounts, visitorKey)
     bump(globalCounts, globalKey)
@@ -370,6 +388,27 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
       signal: controller.signal,
     })
     const text = await upstream.text()
+
+    if (!upstream.ok || !hasValidCompletion(text)) {
+      // 上游异常或空回复：回滚本次额度，仅成功拿到有效内容才正式扣减
+      if (!bypass) {
+        unbump(visitorCounts, visitorKey)
+        unbump(globalCounts, globalKey)
+      }
+      const quota = bypass ? config.visitorLimit : computeQuota(day, provider, ip).remaining
+      const message = !upstream.ok
+        ? upstream.status === 429
+          ? '公共体验通道当前被上游限流，本次失败未消耗免费体验额度，请稍后重试或填写个人 API Key。'
+          : `公共体验通道调用失败（上游 HTTP ${upstream.status}），本次失败未消耗免费体验额度，请稍后重试或在设置页填写个人 API Key。`
+        : '公共体验通道返回内容为空，本次失败未消耗免费体验额度，请稍后重试。'
+      return jsonResponse({ ok: false, error: { message } }, upstream.ok ? 502 : upstream.status, {
+        'X-AI-Remaining': String(quota),
+        'X-AI-Limit': String(config.visitorLimit),
+        'X-AI-Bypass': bypass ? 'true' : 'false',
+        'X-AI-Channel': provider,
+      })
+    }
+
     const quota: QuotaState = bypass
       ? { remaining: config.visitorLimit, limit: config.visitorLimit }
       : computeQuota(day, provider, ip)
@@ -379,24 +418,20 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
       'X-AI-Bypass': bypass ? 'true' : 'false',
       'X-AI-Channel': provider,
     }
-
-    if (upstream.ok) {
-      return new Response(text || '{}', {
-        status: upstream.status,
-        headers: {
-          ...CORS_HEADERS,
-          'Content-Type': 'application/json; charset=utf-8',
-          ...quotaHeaders,
-        },
-      })
-    }
-    // 上游异常统一改写为中文提示，避免把服务商原始报错直接透传给前端
-    const message =
-      upstream.status === 429
-        ? '公共体验通道当前被上游限流，请稍后重试，或填写个人 API Key 继续使用。'
-        : `公共体验通道调用失败（上游 HTTP ${upstream.status}），请稍后重试，或在设置页填写个人 API Key。`
-    return jsonResponse({ ok: false, error: { message } }, upstream.status, quotaHeaders)
+    return new Response(text || '{}', {
+      status: upstream.status,
+      headers: {
+        ...CORS_HEADERS,
+        'Content-Type': 'application/json; charset=utf-8',
+        ...quotaHeaders,
+      },
+    })
   } catch (err) {
+    // 超时 / 网络异常：同样回滚，绝不白扣额度
+    if (!bypass) {
+      unbump(visitorCounts, visitorKey)
+      unbump(globalCounts, globalKey)
+    }
     const aborted = err instanceof Error && err.name === 'AbortError'
     const quota = bypass ? config.visitorLimit : computeQuota(day, provider, ip).remaining
     return jsonResponse(
@@ -404,8 +439,8 @@ export const onRequestPost: PagesHandler = async ({ request, env }) => {
         ok: false,
         error: {
           message: aborted
-            ? '公共体验通道请求超时，请稍后重试，或填写个人 API Key 继续使用。'
-            : '公共体验通道网络异常，请稍后重试。',
+            ? '公共体验通道请求超时，本次失败未消耗免费体验额度，请稍后重试或填写个人 API Key。'
+            : '公共体验通道网络异常，本次失败未消耗免费体验额度，请稍后重试。',
         },
       },
       aborted ? 504 : 502,

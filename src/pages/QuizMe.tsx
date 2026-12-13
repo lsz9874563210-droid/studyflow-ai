@@ -27,6 +27,7 @@ import {
 import { MathText } from '@/components/Math'
 import { HandwritingPad, type HandwritingPadHandle } from '@/components/HandwritingPad'
 import { AiTutorDrawer } from '@/components/AiTutorDrawer'
+import { FreeReviewBadge, QuotaCostHint, QuotaExhaustedBanner } from '@/components/QuotaHint'
 import { CURRICULUM_LIST, getAllKnowledge, getChapters } from '@/data/curriculum'
 import { genId } from '@/data/defaults'
 import { isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
@@ -39,12 +40,14 @@ import {
   generateTargetedFollowUpQuestion,
   gradeHandwritingAnswer,
   gradeTextSubjectiveAnswer,
+  recheckQuizQuestion,
   type TargetedFollowUpParams,
 } from '@/services/aiClient'
 import { buildLearnerProfile } from '@/lib/learnerProfile'
 import { ERROR_TYPES, errorTypeLabel, normalizeErrorType } from '@/lib/errorTypes'
 import { useApp } from '@/store/appContext'
 import {
+  DISPUTE_REASON_LABELS,
   ENGLISH_DIRECTION_LABELS,
   GRADE_LABELS,
   HANDWRITING_STEP_LABELS,
@@ -55,12 +58,14 @@ import {
   SUBJECT_LABELS,
 } from '@/types/study'
 import type {
+  DisputeReason,
   EnglishDirection,
   ErrorType,
   HandwritingGradeResult,
   KnowledgeNode,
   MasteryLevel,
   MistakeRecord,
+  ModelConfig,
   QuizDifficulty,
   QuizHistoryRecord,
   QuizMode,
@@ -113,6 +118,15 @@ interface QuestionCardProps {
   onOpenTutor: (question: QuizQuestion, postSubmit: boolean) => void
   /** 针对某个错因再练一道 */
   onFollowUp: (question: QuizQuestion, errorType: ErrorType) => void
+  /** 该题是否已标记争议（争议题暂不计入掌握度） */
+  disputed?: boolean
+  disputeReason?: DisputeReason
+  onDispute: (question: QuizQuestion, reason: DisputeReason) => void
+  onRestoreDispute: (question: QuizQuestion) => void
+  onRecheck: (question: QuizQuestion) => void
+  rechecking: boolean
+  recheckConclusion?: string
+  deepseekConfig: ModelConfig
 }
 
 function QuestionCard({
@@ -132,16 +146,26 @@ function QuestionCard({
   onSaveMistake,
   onOpenTutor,
   onFollowUp,
+  disputed,
+  disputeReason,
+  onDispute,
+  onRestoreDispute,
+  onRecheck,
+  rechecking,
+  recheckConclusion,
+  deepseekConfig,
 }: QuestionCardProps) {
   const grade = state.grade
   const aiErrorType =
     question.type === 'subjective' ? normalizeErrorType(grade?.errorType) : undefined
   const [pickedErrorType, setPickedErrorType] = useState<ErrorType | undefined>(aiErrorType)
+  const [disputeOpen, setDisputeOpen] = useState(false)
   const effectiveErrorType = pickedErrorType ?? aiErrorType ?? ERROR_TYPES[0]
   const isWrong =
     question.type === 'choice'
       ? Boolean(state.graded && !state.correct)
       : Boolean(grade && !grade.isCorrect)
+  const graded = question.type === 'choice' ? Boolean(state.graded) : Boolean(grade)
   return (
     <section id={`quiz-q-${index}`} className="card space-y-4 scroll-mt-20">
       <div className="flex flex-wrap items-center gap-2">
@@ -279,6 +303,10 @@ function QuestionCard({
                     >
                       <RefreshCw size={13} /> 针对这个错误再练一道
                     </button>
+                    <QuotaCostHint
+                      provider="deepseek"
+                      config={deepseekConfig}
+                    />
                   </>
                 )}
               </div>
@@ -505,6 +533,10 @@ function QuestionCard({
                     >
                       <RefreshCw size={13} /> 针对这个错误再练一道
                     </button>
+                    <QuotaCostHint
+                      provider="deepseek"
+                      config={deepseekConfig}
+                    />
                   </>
                 )}
               </div>
@@ -551,6 +583,82 @@ function QuestionCard({
           )}
         </>
       )}
+
+      {graded && (
+        <div className="rounded-md border border-border bg-surface-2/40 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-text-muted transition-colors hover:text-text"
+              onClick={() => setDisputeOpen((prev) => !prev)}
+            >
+              <AlertTriangle size={12} /> 对本题有疑问 / 纠错
+              {disputeOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+            {disputed && (
+              <span className="chip bg-warning-soft text-warning">已标记争议 · 暂不计入掌握度</span>
+            )}
+          </div>
+
+          {disputed && (
+            <div className="mt-2 rounded bg-warning-soft px-2.5 py-2 leading-relaxed text-warning">
+              已标记为争议题
+              {disputeReason ? `（${DISPUTE_REASON_LABELS[disputeReason]}）` : ''}
+              ：本次作答已从掌握度统计中排除，学习档案与复习排期已重算。
+              <button
+                type="button"
+                className="ml-2 underline underline-offset-2"
+                onClick={() => onRestoreDispute(question)}
+              >
+                撤销标记
+              </button>
+            </div>
+          )}
+
+          {disputeOpen && (
+            <div className="mt-2 space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(['question_error', 'answer_error', 'out_of_scope'] as DisputeReason[]).map(
+                  (reason) => (
+                    <button
+                      key={reason}
+                      type="button"
+                      disabled={disputed}
+                      className="rounded-md border border-border bg-white px-2 py-1 text-text-muted transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => onDispute(question, reason)}
+                    >
+                      {DISPUTE_REASON_LABELS[reason]}
+                    </button>
+                  ),
+                )}
+                <button
+                  type="button"
+                  className="rounded-md border border-border bg-white px-2 py-1 text-text-muted transition-colors hover:bg-surface-2"
+                  onClick={() => onOpenTutor(question, true)}
+                >
+                  解析看不懂 · 换种讲法
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md border border-border bg-white px-2 py-1 text-text-muted transition-colors hover:bg-surface-2 disabled:opacity-40"
+                  disabled={rechecking}
+                  onClick={() => onRecheck(question)}
+                >
+                  {rechecking ? '正在核查…' : '重新核查'}
+                </button>
+              </div>
+              <p className="text-text-subtle">
+                标记争议后该题暂不计入掌握度，撤销后自动恢复；重新核查会复核题干、选项、答案与解析是否一致。
+              </p>
+              {recheckConclusion && (
+                <div className="rounded bg-white px-2.5 py-2 leading-relaxed text-text-muted">
+                  核查结论：{recheckConclusion}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }
@@ -560,6 +668,7 @@ export function QuizMe() {
     activeAccount,
     getKnowledgeNodes,
     getAttempts,
+    markAttemptDisputed,
     getMistakes,
     getLatestDiagnostic,
     recordAttempt,
@@ -612,6 +721,8 @@ export function QuizMe() {
   const [tutor, setTutor] = useState<{ question: QuizQuestion; postSubmit: boolean } | null>(null)
   const [tutorSession, setTutorSession] = useState(0)
   const [followUpLoading, setFollowUpLoading] = useState(false)
+  const [recheckIds, setRecheckIds] = useState<Record<string, boolean>>({})
+  const [recheckResults, setRecheckResults] = useState<Record<string, string>>({})
   const autoLaunchRef = useRef<string | null>(null)
 
   const effDirection = subject === 'english' ? direction : undefined
@@ -930,6 +1041,7 @@ export function QuizMe() {
       correct,
       usedHint: state.hintUsed === true,
       source: 'quiz',
+      questionId: question.id,
       createdAt: new Date().toISOString(),
     })
     setError(null)
@@ -1016,6 +1128,7 @@ export function QuizMe() {
         usedHint: state.hintUsed === true,
         errorType: !grade.isCorrect ? normalizeErrorType(grade.errorType) ?? undefined : undefined,
         source: 'quiz',
+        questionId: question.id,
         createdAt: new Date().toISOString(),
       })
     } catch (err) {
@@ -1028,6 +1141,80 @@ export function QuizMe() {
   function toggleHint(questionId: string) {
     const current = states[questionId] ?? {}
     patchSubjective(questionId, { hintUsed: !current.hintUsed })
+  }
+
+  /** 标记争议：立即排除该次作答并联动重算掌握度 / 薄弱点 / 复习排期 */
+  function markDispute(question: QuizQuestion, reason: DisputeReason) {
+    const attemptId = draft?.attemptIds[question.id]
+    if (!attemptId) {
+      setError('未找到本题的作答记录，请刷新页面或到历史练习中处理。')
+      return
+    }
+    const result = markAttemptDisputed(attemptId, reason)
+    if (!result.updated) {
+      setError('标记争议失败：未找到对应作答记录，请稍后重试。')
+      return
+    }
+    patchSubjective(question.id, { disputed: true, disputeReason: reason })
+    setError(null)
+    setNotice(
+      `已标记为争议题（${DISPUTE_REASON_LABELS[reason]}），该次作答已从掌握度统计中排除，学习档案与复习排期已重算。`,
+    )
+  }
+
+  function restoreDispute(question: QuizQuestion) {
+    const attemptId = draft?.attemptIds[question.id]
+    if (!attemptId) return
+    markAttemptDisputed(attemptId, 'question_error', true)
+    patchSubjective(question.id, { disputed: undefined, disputeReason: undefined })
+    setNotice('已撤销争议标记，该次作答已恢复计入掌握度。')
+  }
+
+  async function recheck(question: QuizQuestion) {
+    if (recheckIds[question.id]) return
+    setRecheckIds((prev) => ({ ...prev, [question.id]: true }))
+    try {
+      const result = await recheckQuizQuestion(
+        {
+          question,
+          gradeLabel: GRADE_LABELS[displayGrade],
+          subjectLabel: SUBJECT_LABELS[subject],
+        },
+        activeAccount.aiConfig.deepseek,
+      )
+      setRecheckResults((prev) => ({
+        ...prev,
+        [question.id]: `${result.isDemo ? '本地核查' : 'AI 核查'}：${result.conclusion}`,
+      }))
+    } catch (err) {
+      setRecheckResults((prev) => ({
+        ...prev,
+        [question.id]: err instanceof Error ? err.message : '核查失败，请稍后重试。',
+      }))
+    } finally {
+      setRecheckIds((prev) => ({ ...prev, [question.id]: false }))
+    }
+  }
+
+  /** 历史练习中定位某题的作答证据（优先精确 questionId，其次同知识点同结果） */
+  function findAttemptForQuestion(
+    questionId: string,
+    knowledgeId: string,
+    correct?: boolean,
+  ): { attemptId: string; disputed: boolean } | null {
+    const attempts = getAttempts(subject, effDirection)
+    const exact = attempts.find((item) => item.questionId === questionId)
+    const fallback =
+      exact ??
+      attempts
+        .filter(
+          (item) =>
+            item.knowledgeId === knowledgeId &&
+            (correct === undefined || item.correct === correct),
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+    if (!fallback) return null
+    return { attemptId: fallback.attemptId, disputed: fallback.disputed === true }
   }
 
   async function saveMistake(question: QuizQuestion) {
@@ -1268,6 +1455,14 @@ export function QuizMe() {
       onSaveMistake={(target) => void saveMistake(target)}
       onOpenTutor={(target, postSubmit) => openTutor(target, postSubmit)}
       onFollowUp={(target, errorType) => void followUp(target, errorType)}
+      disputed={states[question.id]?.disputed === true}
+      disputeReason={states[question.id]?.disputeReason}
+      onDispute={markDispute}
+      onRestoreDispute={restoreDispute}
+      onRecheck={(target) => void recheck(target)}
+      rechecking={Boolean(recheckIds[question.id])}
+      recheckConclusion={recheckResults[question.id]}
+      deepseekConfig={activeAccount.aiConfig.deepseek}
     />
   )
 
@@ -1302,6 +1497,19 @@ export function QuizMe() {
           >
             <Minimize2 size={14} /> 退出专注（Esc）
           </button>
+        </div>
+      )}
+
+      {/* 公共免费额度透明提示 */}
+      {!showFocus && (
+        <QuotaExhaustedBanner provider="deepseek" config={activeAccount.aiConfig.deepseek} />
+      )}
+      {!showFocus && draft?.source === 'reuse' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <FreeReviewBadge label="复用历史题 · 不消耗 AI 额度" />
+          <span className="text-xs text-text-muted">
+            本次为间隔复习的历史题重做，完成后掌握度照常联动。
+          </span>
         </div>
       )}
 
@@ -1471,6 +1679,7 @@ export function QuizMe() {
               {generating ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
               {generating ? '正在生成题目…' : questions.length > 0 ? '重新出题' : '开始出题'}
             </button>
+            <QuotaCostHint provider="deepseek" config={activeAccount.aiConfig.deepseek} />
             {questions.length > 0 && (
               <button type="button" className="btn-ghost text-xs" onClick={() => setConfigOpen(false)}>
                 收起配置
@@ -1771,6 +1980,7 @@ export function QuizMe() {
               <Clock size={16} className="text-accent" /> 历史练习（离线免费回看）
             </h3>
             <div className="flex items-center gap-2">
+              <FreeReviewBadge />
               <span className="text-xs text-text-subtle">共 {historyList.length} 组</span>
               <button
                 type="button"
@@ -1808,6 +2018,11 @@ export function QuizMe() {
                     {historyView.questions.map((question, index) => {
                       const answer = historyView.userAnswers[question.id]
                       if (!answer) return null
+                      const attemptRef = findAttemptForQuestion(
+                        question.id,
+                        question.knowledgeId,
+                        answer.correct,
+                      )
                       return (
                         <div key={question.id} className="rounded-md border border-border p-3">
                           <div className="text-sm leading-relaxed text-text">
@@ -1832,6 +2047,50 @@ export function QuizMe() {
                             <span className="font-medium text-text">解析：</span>
                             <MathText text={question.explanation} />
                           </div>
+                          {attemptRef && (
+                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                              <span className="text-text-subtle">纠错：</span>
+                              {attemptRef.disputed ? (
+                                <>
+                                  <span className="chip bg-warning-soft text-warning">
+                                    已标记争议 · 暂不计入掌握度
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="rounded-md border border-border bg-white px-2 py-1 text-text-muted hover:bg-surface-2"
+                                    onClick={() => {
+                                      markAttemptDisputed(
+                                        attemptRef.attemptId,
+                                        'question_error',
+                                        true,
+                                      )
+                                      setNotice('已撤销争议标记，该次作答已恢复计入掌握度。')
+                                    }}
+                                  >
+                                    撤销标记
+                                  </button>
+                                </>
+                              ) : (
+                                (['question_error', 'answer_error', 'out_of_scope'] as DisputeReason[]).map(
+                                  (reason) => (
+                                    <button
+                                      key={reason}
+                                      type="button"
+                                      className="rounded-md border border-border bg-white px-2 py-1 text-text-muted hover:bg-surface-2"
+                                      onClick={() => {
+                                        markAttemptDisputed(attemptRef.attemptId, reason)
+                                        setNotice(
+                                          `已标记为争议题（${DISPUTE_REASON_LABELS[reason]}），该次作答已从掌握度统计中排除。`,
+                                        )
+                                      }}
+                                    >
+                                      {DISPUTE_REASON_LABELS[reason]}
+                                    </button>
+                                  ),
+                                )
+                              )}
+                            </div>
+                          )}
                         </div>
                       )
                     })}

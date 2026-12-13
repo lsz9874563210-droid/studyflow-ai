@@ -22,6 +22,7 @@ import {
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { MathText } from '@/components/Math'
 import { KnowledgeMap } from '@/components/KnowledgeMap'
+import { QuotaCostHint } from '@/components/QuotaHint'
 import { useApp } from '@/store/appContext'
 import {
   buildDiagnosticReport,
@@ -32,15 +33,19 @@ import {
 } from '@/lib/diagnostic'
 import { computeOverallMastery, filterWeakNodes } from '@/lib/mastery'
 import { genId } from '@/data/defaults'
+import { recheckQuizQuestion } from '@/services/aiClient'
 import type { ActiveDiagnosticDraft } from '@/lib/storage'
 import {
+  DISPUTE_REASON_LABELS,
   ENGLISH_DIRECTION_LABELS,
   GOAL_LABELS,
   GRADE_LABELS,
   SUBJECT_LABELS,
 } from '@/types/study'
 import type {
+  DiagnosticQuestion,
   DiagnosticResult,
+  DisputeReason,
   EnglishDirection,
   GoalLevel,
   GradeLevel,
@@ -726,6 +731,7 @@ export function SubjectDiagnostic() {
                   </>
                 )}
               </button>
+              <QuotaCostHint provider="deepseek" config={activeAccount.aiConfig.deepseek} />
             </div>
 
             <div className="space-y-3">
@@ -1070,9 +1076,13 @@ function ReportView({
   onRestart: () => void
   onOverview: () => void
 }) {
-  const { getKnowledgeNodes } = useApp()
+  const { getKnowledgeNodes, getAttempts, markAttemptDisputed, activeAccount } = useApp()
+  const [disputeNotice, setDisputeNotice] = useState<string | null>(null)
+  const [recheckingId, setRecheckingId] = useState<string | null>(null)
+  const [recheckConclusions, setRecheckConclusions] = useState<Record<string, string>>({})
   const { subjectId, direction } = result.survey
   const nodes = getKnowledgeNodes(subjectId, direction)
+  const attempts = getAttempts(subjectId, direction)
   const learned = nodes.filter((node) => node.isLearned)
   const sampledIds = new Set(result.questions.map((question) => question.knowledgeId))
   const sampled = learned.filter((node) => sampledIds.has(node.id))
@@ -1083,6 +1093,61 @@ function ReportView({
   const currentTitle =
     getChapters(subjectId, direction).find((chapter) => chapter.id === result.survey.currentChapterId)
       ?.title ?? '—'
+
+  /** 摸底逐题争议：作答证据 id 与 buildMasteryFromDiagnostic 保持同一生成规则 */
+  function attemptIdOf(questionId: string): string {
+    return `diag_${result.id}_${questionId}`
+  }
+
+  function handleDispute(question: DiagnosticQuestion, reason: DisputeReason, restore = false) {
+    const attemptId = attemptIdOf(question.id)
+    const outcome = markAttemptDisputed(attemptId, reason, restore)
+    setDisputeNotice(
+      outcome.updated
+        ? restore
+          ? '已撤销争议标记，该次作答已恢复计入掌握度。'
+          : `已标记为争议题（${DISPUTE_REASON_LABELS[reason]}），该次作答已从掌握度与复习排期中排除。`
+        : '未找到对应作答记录，可能该报告来自旧版本数据。',
+    )
+  }
+
+  async function handleRecheck(question: DiagnosticQuestion) {
+    if (recheckingId) return
+    setRecheckingId(question.id)
+    try {
+      const response = await recheckQuizQuestion(
+        {
+          question: {
+            id: question.id,
+            type: question.type === 'choice' ? 'choice' : 'subjective',
+            difficulty: 'intermediate',
+            stem: question.stem,
+            options: question.options,
+            referenceAnswer: question.referenceAnswer,
+            explanation: question.explanation ?? '',
+            chapterId: '',
+            chapterTitle: '',
+            knowledgeId: question.knowledgeId,
+            knowledgeName: question.knowledgeName ?? '',
+          },
+          gradeLabel: GRADE_LABELS[result.survey.grade],
+          subjectLabel: SUBJECT_LABELS[subjectId],
+        },
+        activeAccount.aiConfig.deepseek,
+      )
+      setRecheckConclusions((prev) => ({
+        ...prev,
+        [question.id]: `${response.isDemo ? '本地核查' : 'AI 核查'}：${response.conclusion}`,
+      }))
+    } catch (err) {
+      setRecheckConclusions((prev) => ({
+        ...prev,
+        [question.id]: err instanceof Error ? err.message : '核查失败，请稍后重试。',
+      }))
+    } finally {
+      setRecheckingId(null)
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -1124,9 +1189,12 @@ function ReportView({
       {/* 逐题复盘 */}
       <div className="card">
         <h3 className="font-semibold text-text">逐题对错复盘</h3>
+        {disputeNotice && <p className="mt-1 text-xs text-text-muted">{disputeNotice}</p>}
         <div className="mt-3 space-y-3">
           {result.questions.map((question, index) => {
             const correctIndex = Number(question.referenceAnswer)
+            const disputed =
+              attempts.find((item) => item.attemptId === attemptIdOf(question.id))?.disputed === true
             return (
               <div
                 key={question.id}
@@ -1178,6 +1246,49 @@ function ReportView({
                       <div className="mt-2 rounded bg-white/70 px-2 py-1.5 text-xs leading-relaxed text-text-muted">
                         <span className="font-medium text-text">解析：</span>
                         <MathText text={question.explanation} />
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-text-subtle">对本题有疑问 / 纠错：</span>
+                      {disputed ? (
+                        <>
+                          <span className="chip bg-warning-soft text-warning">
+                            已标记争议 · 暂不计入掌握度
+                          </span>
+                          <button
+                            type="button"
+                            className="rounded border border-border bg-white px-2 py-0.5 text-text-muted hover:bg-surface-2"
+                            onClick={() => handleDispute(question, 'question_error', true)}
+                          >
+                            撤销标记
+                          </button>
+                        </>
+                      ) : (
+                        (['question_error', 'answer_error', 'out_of_scope'] as DisputeReason[]).map(
+                          (reason) => (
+                            <button
+                              key={reason}
+                              type="button"
+                              className="rounded border border-border bg-white px-2 py-0.5 text-text-muted hover:bg-surface-2"
+                              onClick={() => handleDispute(question, reason)}
+                            >
+                              {DISPUTE_REASON_LABELS[reason]}
+                            </button>
+                          ),
+                        )
+                      )}
+                      <button
+                        type="button"
+                        className="rounded border border-border bg-white px-2 py-0.5 text-text-muted hover:bg-surface-2 disabled:opacity-40"
+                        disabled={recheckingId === question.id}
+                        onClick={() => void handleRecheck(question)}
+                      >
+                        {recheckingId === question.id ? '正在核查…' : '重新核查'}
+                      </button>
+                    </div>
+                    {recheckConclusions[question.id] && (
+                      <div className="mt-1.5 rounded bg-white/70 px-2 py-1.5 text-xs leading-relaxed text-text-muted">
+                        核查结论：{recheckConclusions[question.id]}
                       </div>
                     )}
                   </div>

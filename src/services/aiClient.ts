@@ -662,6 +662,47 @@ function asString(v: unknown): string {
   return typeof v === 'string' ? v : v == null ? '' : String(v)
 }
 
+/** 选项归一化：去掉空白与常见标点，用于重复选项检测 */
+function normalizeOptionText(value: string): string {
+  return value.replace(/\s+/g, '').replace(/[，。；、,.;:：]/g, '').toLowerCase()
+}
+
+/** 从解析文字中提取明确写出的选项字母（A/B/C/D），返回其下标；未提及返回 null */
+function readExplainedAnswerIndex(explanation: string, optionCount: number): number | null {
+  if (!explanation) return null
+  const pattern = /(?:故选|应选|答案为|正确答案(?:是|为)?|正确选项(?:是|为)?)\s*[：:]?\s*([A-Ha-h])/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(explanation)) !== null) {
+    const index = match[1].toUpperCase().charCodeAt(0) - 65
+    if (index >= 0 && index < optionCount) return index
+  }
+  return null
+}
+
+/**
+ * 选择题结构与一致性前置校验（写入草稿前生效）：
+ * 1. 至少 2 个非空选项；
+ * 2. 不存在归一化后完全重复的选项；
+ * 3. answerIndex 为整数且落在合法区间；
+ * 4. 解析中明确写出的选项字母与 answerIndex 不冲突。
+ */
+export function isChoiceQuestionConsistent(
+  options: string[],
+  answerIndex: number,
+  explanation: string,
+): boolean {
+  if (!Array.isArray(options) || options.length < 2) return false
+  if (options.some((item) => !item.trim())) return false
+  const normalized = options.map(normalizeOptionText)
+  if (new Set(normalized).size !== normalized.length) return false
+  if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= options.length) {
+    return false
+  }
+  const explained = readExplainedAnswerIndex(explanation, options.length)
+  if (explained !== null && explained !== answerIndex) return false
+  return true
+}
+
 /** 将模型返回的原始题目规范化为 DiagnosticQuestion，并校验知识点不超纲 */
 function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): DiagnosticQuestion | null {
   const stem = restoreLatex(asString(raw.stem).trim())
@@ -684,6 +725,10 @@ function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): D
   }
   if (answerIdx < 0 || answerIdx >= options.length) return null
 
+  const explanation = restoreLatex(asString(raw.explanation).trim())
+  // 前置一致性校验：重复选项、越界答案、解析与答案冲突一律判为坏题
+  if (!isChoiceQuestionConsistent(options, answerIdx, explanation)) return null
+
   const modelKId = asString(raw.knowledgeId).trim()
   const modelKName = asString(raw.knowledgeName).trim()
   const learned = params.learnedKnowledge
@@ -693,7 +738,6 @@ function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): D
     learned[0]
   if (!k) return null
 
-  const explanation = restoreLatex(asString(raw.explanation).trim())
   return {
     id: genId('dq'),
     type: 'choice',
@@ -1243,6 +1287,8 @@ export interface AdaptiveQuizParams {
   typePreset: QuizTypePreset
   /** 本次出题允许使用的知识点范围（薄弱点或指定章节知识点） */
   targets: QuizTarget[]
+  /** 可选：课堂讲义上下文（标题、大纲与公式），用于讲义直出巩固题 */
+  contextText?: string
 }
 
 export interface AdaptiveQuizResult {
@@ -1286,6 +1332,7 @@ function buildAdaptiveQuizPrompt(params: AdaptiveQuizParams): string {
     `出题模式：${params.mode === 'weak_points' ? '针对薄弱点智能出题' : '按指定章节出题'}。`,
     `难度档位：${QUIZ_DIFFICULTY_TEXT[params.difficulty]}。`,
     `题型组合：${QUIZ_TYPE_TEXT[params.typePreset]}。`,
+    params.contextText ? `本节课讲义要点（必须紧扣这些内容出题）：${params.contextText}` : '',
     '本次只能使用以下知识点出题，knowledgeId 必须严格从中选择，绝不超纲：',
     targetList,
     '出题要求：',
@@ -1351,6 +1398,8 @@ function normalizeAdaptiveQuestion(
       if (idx >= 0) answerIdx = idx
     }
     if (answerIdx < 0 || answerIdx >= options.length) return null
+    // 前置一致性校验：重复选项、越界答案、解析与答案冲突一律判为坏题
+    if (!isChoiceQuestionConsistent(options, answerIdx, explanation)) return null
     return {
       id: genId('quiz'),
       type: 'choice',
@@ -1912,6 +1961,110 @@ export async function generateTargetedFollowUpQuestion(
   return { question: demoQuestions[0] ?? null, source: 'demo', fallbackReason }
 }
 
+/* ===================== V1.2.1 模块 A：题目重新核查 ===================== */
+
+export interface QuestionRecheckParams {
+  question: QuizQuestion
+  gradeLabel: string
+  subjectLabel: string
+}
+
+export interface QuestionRecheckResult {
+  /** 题干、选项、答案与解析是否一致 */
+  consistent: boolean
+  conclusion: string
+  isDemo: boolean
+  isPublic?: boolean
+  fallbackReason?: string
+}
+
+/** 本地一致性核查（0 额度）：无可用通道或解析失败时兜底 */
+function localRecheckQuestion(params: QuestionRecheckParams): QuestionRecheckResult {
+  const { question } = params
+  if (question.type === 'subjective') {
+    return {
+      consistent: true,
+      conclusion:
+        '本地核查：主观题以标准推导为准，题干与解析均已给出；如仍有疑问，可点“讲给我听”逐步对照。',
+      isDemo: true,
+    }
+  }
+  const options = question.options ?? []
+  const answerIndex = Number(question.referenceAnswer)
+  const optionText = options.map((item, index) => `${String.fromCharCode(65 + index)}. ${item}`).join('；')
+  if (isChoiceQuestionConsistent(options, answerIndex, question.explanation)) {
+    return {
+      consistent: true,
+      conclusion: `本地核查通过：共 ${options.length} 个选项且无重复，答案下标合法，解析未出现与答案冲突的选项字母。选项：${optionText}`,
+      isDemo: true,
+    }
+  }
+  return {
+    consistent: false,
+    conclusion:
+      '本地核查发现问题：选项可能重复、答案下标越界，或解析中写出的选项字母与标准答案冲突。建议标记争议，暂不计入掌握度。',
+    isDemo: true,
+  }
+}
+
+/**
+ * 重新核查题干、选项、答案与解析是否一致。
+ * 个人 Key / 公共通道可用时交给文本模型复核；无额度或离线时走本地一致性校验，绝不阻断。
+ */
+export async function recheckQuizQuestion(
+  params: QuestionRecheckParams,
+  deepseekConfig: ModelConfig,
+): Promise<QuestionRecheckResult> {
+  const channel = await resolveChannel('deepseek', deepseekConfig)
+  if (channel.kind !== 'none') {
+    try {
+      const { question } = params
+      const { text, source } = await sendTextModel(
+        deepseekConfig,
+        [
+          {
+            role: 'user',
+            content: [
+              `你是严谨的${params.subjectLabel}阅卷老师，正在为${params.gradeLabel}学生复核一道练习题。`,
+              `题干：${question.stem}`,
+              question.options
+                ? `选项：${question.options
+                    .map((item, index) => `${String.fromCharCode(65 + index)}. ${item}`)
+                    .join('；')}`
+                : '题型：主观推导题',
+              `标准答案 / 核心结论：${question.referenceAnswer}`,
+              `解析：${question.explanation}`,
+              '请核查：题干是否自洽、选项是否重复或缺项、标准答案与解析是否矛盾。',
+              '严格只返回 JSON：{"consistent":true,"conclusion":"不超过 120 字的核查结论"}',
+            ].join('\n'),
+          },
+        ],
+        { temperature: 0.1, maxTokens: 512, json: true },
+      )
+      const parsed = parseModelJSON(text, '题目重新核查') as {
+        consistent?: unknown
+        conclusion?: unknown
+      }
+      const conclusion = restoreLatex(asString(parsed.conclusion)).trim()
+      if (!conclusion) throw new Error('核查结论为空')
+      return {
+        consistent: parsed.consistent === true,
+        conclusion,
+        isDemo: false,
+        isPublic: source === 'public',
+      }
+    } catch (err) {
+      const local = localRecheckQuestion(params)
+      return {
+        ...local,
+        fallbackReason: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }
+  const local = localRecheckQuestion(params)
+  return { ...local, fallbackReason: channel.reason }
+}
+
 /* ===================== V1.2 模块 E：课堂讲义直出 3 题（复用自适应出题通道） ===================== */
 
 export interface LectureQuizParams {
@@ -1922,6 +2075,12 @@ export interface LectureQuizParams {
   directionLabel?: string
   targets: QuizTarget[]
   difficulty?: QuizDifficulty
+  /** 课堂总结标题 */
+  lectureTitle?: string
+  /** 课堂总结核心大纲 */
+  outline?: string[]
+  /** 重要公式卡片（LaTeX 源码） */
+  formulaCards?: string[]
 }
 
 /**
@@ -1932,6 +2091,15 @@ export async function generateLectureQuiz(
   params: LectureQuizParams,
   deepseekConfig: ModelConfig,
 ): Promise<AdaptiveQuizResult> {
+  const contextParts = [
+    params.lectureTitle ? `标题：${params.lectureTitle}` : '',
+    params.outline && params.outline.length > 0
+      ? `核心大纲：${params.outline.slice(0, 6).join('；')}`
+      : '',
+    params.formulaCards && params.formulaCards.length > 0
+      ? `重要公式：${params.formulaCards.slice(0, 4).join('；')}`
+      : '',
+  ].filter(Boolean)
   return generateAdaptiveQuiz(
     {
       gradeLabel: params.gradeLabel,
@@ -1943,6 +2111,7 @@ export async function generateLectureQuiz(
       difficulty: params.difficulty ?? 'basic',
       typePreset: 'mixed', // 2 道选择 + 1 道主观 = 3 题
       targets: params.targets,
+      contextText: contextParts.length > 0 ? contextParts.join('\n') : undefined,
     },
     deepseekConfig,
   )

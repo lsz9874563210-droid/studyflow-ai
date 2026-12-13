@@ -573,8 +573,8 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 - `/plan`：点“调整参数重新排课”展开表单，可见考试日期 input、“15 分钟快刷模式”复选框、可折叠“按星期分配每日时长”（勾选后出现周一~周日分钟输入）；设置考试日期后辅助文案出现，重新生成课表后头部显示“距考试还有 10 天”；成长条显示“本周答对 / 本周新掌握 / 连续打卡”。全部通过。
 
 ### 13.6 合规核对与未做事项
-- 全仓复扫：0 直角引号（「」『』）、0 硬编码 API Key（`sk-` 模式 0 匹配）、未引入 `pdfjs-dist`、未修改 `docs/supabase_schema.sql`。
-- 未做（严守范围）：V1.2.1 全部功能（AI 争议纠错按钮 UI、`docs/supabase_schema.sql`、独立 7 天示例档案重塑）、全局深色模式、Windows `.exe` 重打。V1.2 未新增任何第三方 npm 依赖。
+- 全仓复扫：0 直角引号、0 硬编码 API Key（`sk-` 模式 0 匹配）、未引入 `pdfjs-dist`、V1.2 阶段未修改 `docs/supabase_schema.sql`（V1.2.1 已补齐，见第 14 节）。
+- 未做（V1.2 严守范围）：V1.2.1 功能（已于第 14 节全部完成）、全局深色模式、Windows `.exe` 重打。V1.2 未新增任何第三方 npm 依赖。
 - `release/` 仍不参与 Git 提交。
 
 ### 13.7 变更文件清单
@@ -586,5 +586,63 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 | 修改（状态 / 服务） | `src/store/appContext.ts`、`src/store/AppContext.tsx`、`src/services/aiClient.ts` |
 | 修改（页面 / 组件） | `src/pages/Overview.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/QuizMe.tsx`、`src/pages/Mistakes.tsx`、`src/pages/DailyPlan.tsx`、`src/pages/Settings.tsx`、`src/components/AiTutorDrawer.tsx` |
 | 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md`、`README.md` |
+
+---
+
+## 14. V1.2.1 赛前封板交付报告（2026-12-13）
+
+### 14.1 第 0.2 节 4 处微抛光（全部收尾）
+
+1. **报告文档引号清理**：删除 `TRAE_REPORT.md` 中示例直角引号，全仓复扫仅剩 0 处直角引号。
+2. **课堂总结直出巩固题**：刚提炼完成的总结卡底部新增显式主按钮“根据本节讲义出 3 道巩固题 →”，直接读取该总结的标题、核心大纲与公式卡片，调用 `generateLectureQuiz` 生成 2 选 1 主观共 3 题，写入草稿并跳入 `/quiz`；历史总结的图标按钮同步改为带文字的“出 3 题”，未绑定章节时自动回退该学科首章知识点，不再禁用。
+3. **AI 引导抽屉增强**：顶栏新增 learnerTags 胶囊（最多 3 个，可展开查看完整注入摘要）；提交后新增“没看懂 / 换一种讲法”快捷追问芯片，点击即直接发送，无需手动输入。
+4. **零额度复盘提示**：`QuotaCostHint` 在出题、摸底、排课、识图、讲义出题、错因再练等按钮旁展示“预计消耗 1 次 · 今日余 N 次”；额度为 0 时在答题页与课表页顶部展示温和提示条，明确“仍可免费复盘历史错题 / 历史练习 / 本地课表与演示题库”。
+
+### 14.2 模块 A：AI 答案纠错与争议撤分闭环
+
+- **数据契约**：新增 `DisputeReason`（题目有误 / 答案有误 / 解析看不懂 / 超出学习范围）与 `DISPUTE_REASON_LABELS`；`AttemptRecord` 新增 `disputed / disputeReason / disputedAt / questionId`；练习草稿状态与历史练习答案新增争议字段，随快照持久化并在刷新后恢复。
+- **全站重算**：新增 `markAttemptDisputed(attemptId, reason, restore)`，标记 / 撤销后基于该学科全部有效证据调用 `recomputeKnowledgeNodes` 重算知识点、薄弱点与复习排期，并同步本地草稿争议状态；`recomputeKnowledgeNodes` 同步修正为争议证据不参与掌握度、错因紧迫度与下次复习日期，避免“争议后复习提醒仍在”。
+- **入口覆盖**：常规做题与专注模式的解析区新增可展开“对本题有疑问 / 纠错”，提供三类撤分按钮、“解析看不懂 · 换种讲法”（打开 AI 引导抽屉）与“重新核查”；历史练习回看每题新增争议标记与撤销；摸底报告逐题复盘同步提供三类撤分与重新核查入口，覆盖四类复盘场景。
+- **前置校验**：新增 `isChoiceQuestionConsistent`，在 AI 返回、`normalizeRawQuestion`、`normalizeAdaptiveQuestion` 与 `isValidQuizQuestion` 四处拦截重复选项、答案下标越界、解析字母与标准答案冲突的坏题，坏题不进入草稿。
+- **重新核查**：新增 `recheckQuizQuestion`，有个人 Key 或公共通道时由文本模型复核题干 / 选项 / 答案 / 解析一致性；无额度或离线时走本地一致性校验并明确标注来源。
+
+### 14.3 模块 B：服务端代理失败回滚与前端扣前透明
+
+- `functions/api/ai-proxy.ts` 与 `api/ai-proxy.ts` 同步新增 `unbump` 与 `hasValidCompletion`：上游非 2xx、返回体无有效 `choices[0].message.content`、请求超时或网络异常时立即回滚访客与全局计数，错误文案明确“本次失败未消耗免费体验额度”；只有成功返回有效内容才正式扣减。
+- 前端新增 `QuotaHint.tsx`（`QuotaCostHint` / `QuotaExhaustedBanner` / `FreeReviewBadge`），在调用前展示剩余额度，复用历史题时显示“复用历史题 · 不消耗 AI 额度”，额度耗尽时提供免费复盘指引。
+
+### 14.4 模块 C：独立隔离的 7 天体验示例学习档案
+
+- `src/data/demo.ts` 新增 `buildSevenDayDemoStudyData`：以高等数学第一章为已学范围，23 条作答证据跨越过去 7 天，经真实 `recomputeKnowledgeNodes` 派生五态（熟练掌握 / 基本掌握 / 需要加强 / 正在评估 / 待测评），并包含 1 个“9 天未复习但保持 90 分熟练掌握”的经典对照点。
+- 档案同时预置：1 份已完成的 5 题摸底报告、2 组历史练习（含 1 道错题可测试争议撤分）、4 道覆盖公式 / 概念 / 计算 / 审题错因的错题、1 份课堂总结与公式速查卡、1 份含考试倒计时与星期差异时长的 14 天课表；金融学与英语 CET-4 提供轻量基础画像，切换学科不空屏。
+- 隔离与重置：示例档案固定使用 guest 账号空间；`ensureDemoStudyData` 仅在游客空间为空时注入，已有真实游玩内容绝不覆盖；游客昵称与学段统一为“示例档案 · 大一高数同学”；全站顶部展示诚实横幅（数据仅存本机、创建真实账号即从零开始），并提供“重置示例状态”与账号菜单内的“重置 7 天示例学习档案”；云端自动推送显式跳过游客账号，创建个人账号后数据零串扰。
+
+### 14.5 模块 D：Supabase 安全加固
+
+- `docs/supabase_schema.sql` 补齐表级权限：撤销 `anon` 与 `public` 的全部权限，向 `authenticated` 授予 schema usage 与 `select / insert / update / delete`，避免新版 Supabase 报 42501。
+- 三条 RLS 策略改为幂等：先 `drop policy if exists` 再创建，并显式限定 `to authenticated`；update 策略补齐 `with check (auth.uid() = user_id)`，脚本可安全重复执行。
+
+### 14.6 自检与验证
+
+- `tsc -b`：退出码 0，0 error。
+- `oxlint`：`Found 0 warnings and 0 errors`（55 文件，116 规则）。
+- `vite build`：成功，无 >500 kB chunk 告警；`index` 402.06 kB / gzip 118.12 kB，`vendor-katex` 259.03 kB，`vendor-react` 247.46 kB，`vendor-supabase` 212.94 kB。
+- 纯函数回归脚本 25 项全部通过（临时脚本位于系统临时目录，不纳入仓库）：示例档案 23 条证据、五态俱全、1 份测评 / 2 组历史 / 4 道错题 / 1 份讲义 / 14 天课表、空空间注入与已有内容不覆盖；争议后“需要加强”节点 1 → 0、薄弱点数量减少、复习排期移除、撤销后完整恢复、其他知识点不受影响；重复选项 / 越界答案 / 解析冲突均被拒收；代理上游 500 连续两次额度 8 → 8 不扣减，成功请求正常 8 → 7。
+
+### 14.7 合规红线核对
+
+- 未新增计划外功能，未做全局深色模式，未引入 `pdfjs-dist`，未重打 Windows `.exe`，`release/` 仍不参与 Git 提交。
+- 全仓 0 直角引号、0 硬编码 API Key（`sk-` 模式 0 匹配）；本轮未新增任何第三方 npm 依赖。
+- API Key 仍仅在本机加密存储，云端同步与离线导出继续物理剥离。
+
+### 14.8 变更文件清单
+
+| 类型 | 文件 |
+| --- | --- |
+| 新增 | `src/components/QuotaHint.tsx` |
+| 修改（数据 / 算法） | `src/types/study.ts`、`src/lib/storage.ts`、`src/lib/mastery.ts`、`src/data/demo.ts` |
+| 修改（状态 / 服务） | `src/store/appContext.ts`、`src/store/AppContext.tsx`、`src/services/aiClient.ts`、`api/ai-proxy.ts`、`functions/api/ai-proxy.ts` |
+| 修改（页面 / 组件） | `src/pages/QuizMe.tsx`、`src/pages/Mistakes.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/DailyPlan.tsx`、`src/components/AiTutorDrawer.tsx`、`src/components/layout/AppLayout.tsx`、`src/components/layout/AccountSwitcher.tsx` |
+| 文档 / SQL | `docs/collab/TRAE_REPORT.md`、`docs/supabase_schema.sql`、`PROJECT_NOTES.md`、`README.md` |
 
 

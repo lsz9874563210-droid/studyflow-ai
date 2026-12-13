@@ -6,9 +6,11 @@
  * - 提交前使用过“提示我 / 引导我”即联动 usedHint，由父页面按 0.85 独立系数计分。
  */
 import { useRef, useState } from 'react'
-import { Lightbulb, Route, BookOpen, Send, X, WifiOff } from 'lucide-react'
+import { Lightbulb, Route, BookOpen, Send, X, WifiOff, Sparkles } from 'lucide-react'
 import { askAiTutor, buildOfflineTutorFallback } from '@/services/aiClient'
 import type { AiTutorMessage, AiTutorMode } from '@/services/aiClient'
+import { isModelConfigured } from '@/data/defaults'
+import { usePublicQuota } from '@/lib/publicQuota'
 import type { EnglishDirection, ModelConfig, QuizQuestion, SubjectId } from '@/types/study'
 import { MathText } from '@/components/Math'
 
@@ -61,17 +63,22 @@ export function AiTutorDrawer({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [offlineMode, setOfflineMode] = useState(false)
+  const [showTags, setShowTags] = useState(false)
   const failStreak = useRef(0)
   const hintUsedRef = useRef(false)
+  const quota = usePublicQuota()
 
   const maxed = round >= MAX_ROUNDS
+  const personalChannel = isModelConfigured(deepseekConfig)
+  const publicChannel =
+    !forceDemo && !personalChannel && quota.channels.deepseek && quota.quota.deepseek.remaining > 0
 
-  async function handleSend() {
+  async function handleSend(overrideText?: string) {
     if (loading || maxed) return
     setLoading(true)
     setError(null)
     const currentMode = mode
-    const userText = input.trim()
+    const userText = (overrideText ?? input).trim()
     const history = messages
     const nextRound = round + 1
 
@@ -168,6 +175,37 @@ export function AiTutorDrawer({
           </button>
         </div>
 
+        {/* 跨题学习档案特征胶囊 */}
+        <div className="border-b border-border px-5 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+            <Sparkles size={12} className="shrink-0 text-accent" />
+            <span>AI 已参考你的学习档案：</span>
+            {learnerTags && learnerTags.length > 0 ? (
+              learnerTags.slice(0, 3).map((tag) => (
+                <span key={tag} className="chip bg-accent-soft text-accent">
+                  {tag}
+                </span>
+              ))
+            ) : (
+              <span className="text-text-subtle">完成更多练习后将自动提炼你的学习特征</span>
+            )}
+            {(learnerTags?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                className="ml-auto text-text-subtle underline underline-offset-2 hover:text-text"
+                onClick={() => setShowTags((prev) => !prev)}
+              >
+                {showTags ? '收起' : '查看全部'}
+              </button>
+            )}
+          </div>
+          {showTags && learnerTags && learnerTags.length > 0 && (
+            <div className="mt-1.5 rounded-md bg-surface-2 px-2.5 py-2 text-xs leading-relaxed text-text-muted">
+              本次已注入：{learnerTags.join('、')}
+            </div>
+          )}
+        </div>
+
         {/* 模式切换 */}
         <div className="grid grid-cols-3 gap-1.5 border-b border-border px-4 py-3">
           {(['hint', 'guided', 'explain'] as AiTutorMode[]).map((m) => {
@@ -225,6 +263,33 @@ export function AiTutorDrawer({
 
         {/* 输入区 */}
         <div className="border-t border-border px-4 py-3">
+          <div className="mb-2 text-[11px] text-text-subtle">
+            {offlineMode
+              ? '离线分层引导 · 0 额度消耗'
+              : publicChannel
+                ? `公共免费通道 · 今日余 ${quota.quota.deepseek.remaining} 次（本次发问消耗 1 次）`
+                : personalChannel
+                  ? '个人 AI 服务通道 · 不受公共额度限制'
+                  : '本地分层引导兜底 · 0 额度消耗'}
+          </div>
+          {postSubmit && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {[
+                { label: '没看懂', text: '我没看懂这道题，请再讲得基础一点。' },
+                { label: '换一种讲法', text: '请换一种讲法，用更直白的方式再讲一遍。' },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  disabled={maxed || loading}
+                  className="rounded-full border border-border bg-white px-2.5 py-1 text-xs text-text-muted transition-colors hover:bg-surface-2 disabled:opacity-40"
+                  onClick={() => void handleSend(chip.text)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -239,7 +304,7 @@ export function AiTutorDrawer({
           />
           <button
             type="button"
-            onClick={handleSend}
+            onClick={() => void handleSend()}
             disabled={maxed || loading}
             className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-text px-4 py-2.5 text-sm font-medium text-surface transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >

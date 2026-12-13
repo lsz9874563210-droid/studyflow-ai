@@ -22,6 +22,7 @@ import { examCountdownDays, rolloverUnfinishedTasks } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
 import { resolveLearnedKnowledgeIds } from '@/lib/diagnostic'
 import { computeGrowthSummary } from '@/lib/growth'
+import { QuotaCostHint, QuotaExhaustedBanner } from '@/components/QuotaHint'
 import {
   ENGLISH_DIRECTION_LABELS,
   GOAL_LABELS,
@@ -266,6 +267,10 @@ export function DailyPlan() {
           </div>
         )}
 
+        <div className="mt-4">
+          <QuotaExhaustedBanner provider="deepseek" config={activeAccount.aiConfig.deepseek} />
+        </div>
+
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <SummaryItem icon={<GraduationCap size={15} />} label="学段年级" value={GRADE_LABELS[displayGrade]} />
           <SummaryItem
@@ -475,10 +480,13 @@ export function DailyPlan() {
           </ParameterGroup>
 
           {generationError && <p className="text-sm text-danger">{generationError}</p>}
-          <button type="button" className="btn-primary w-full sm:w-auto" disabled={loading} onClick={handleGenerate}>
-            {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-            {loading ? '正在生成专属课表…' : plan ? '按新参数重新生成课表' : '生成专属每日课表'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" className="btn-primary w-full sm:w-auto" disabled={loading} onClick={handleGenerate}>
+              {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+              {loading ? '正在生成专属课表…' : plan ? '按新参数重新生成课表' : '生成专属每日课表'}
+            </button>
+            <QuotaCostHint provider="deepseek" config={activeAccount.aiConfig.deepseek} />
+          </div>
         </section>
       )}
 

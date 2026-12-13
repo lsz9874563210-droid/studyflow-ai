@@ -22,9 +22,10 @@ import { getDemoLectureText } from '@/data/module4Demo'
 import { compressImageFile, createDemoMistakeImage } from '@/lib/imageUtils'
 import { getMediaImage } from '@/lib/mediaDb'
 import { cleanSubtitle, MAX_LECTURE_CHARS, readSubtitleFile } from '@/lib/subtitle'
-import { analyzeMistakeImage, summarizeLectureText } from '@/services/aiClient'
+import { analyzeMistakeImage, generateLectureQuiz, summarizeLectureText } from '@/services/aiClient'
 import type { LectureSummaryResult } from '@/services/aiClient'
 import { MathText } from '@/components/Math'
+import { FreeReviewBadge, QuotaCostHint } from '@/components/QuotaHint'
 import { useApp } from '@/store/appContext'
 import {
   ENGLISH_DIRECTION_LABELS,
@@ -68,6 +69,7 @@ export function Mistakes() {
     getLectureNotes,
     addLectureNote,
     deleteLectureNote,
+    saveQuizDraft,
   } = useApp()
   const navigate = useNavigate()
 
@@ -146,6 +148,78 @@ export function Mistakes() {
   const [lectureNotice, setLectureNotice] = useState<string | null>(null)
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const [truncatedHint, setTruncatedHint] = useState(false)
+  const [lectureQuizLoading, setLectureQuizLoading] = useState(false)
+
+  /** 课堂讲义直出 3 道巩固题：按章节知识点（未关联章节时回退首章）生成并写入草稿 */
+  async function handleLectureQuiz(source: {
+    subjectId: SubjectId
+    direction?: EnglishDirection
+    chapterId?: string
+    title?: string
+    outline: string[]
+    formulaCards: string[]
+  }) {
+    if (lectureQuizLoading) return
+    const sourceChapters = getChapters(source.subjectId, source.direction)
+    const chapter = sourceChapters.find((item) => item.id === source.chapterId) ?? sourceChapters[0]
+    if (!chapter) {
+      setLectureError('当前学科暂无可出题章节，请稍后重试。')
+      return
+    }
+    setLectureQuizLoading(true)
+    setLectureError(null)
+    setLectureNotice(null)
+    try {
+      const result = await generateLectureQuiz(
+        {
+          gradeLabel: GRADE_LABELS[displayGrade],
+          subjectId: source.subjectId,
+          subjectLabel: SUBJECT_LABELS[source.subjectId],
+          direction: source.direction,
+          directionLabel: source.direction
+            ? ENGLISH_DIRECTION_LABELS[source.direction]
+            : undefined,
+          targets: chapter.knowledge.slice(0, 4).map((node) => ({
+            id: node.id,
+            name: node.name,
+            chapterId: chapter.id,
+            chapterTitle: chapter.title,
+          })),
+          difficulty: 'basic',
+          lectureTitle: source.title,
+          outline: source.outline,
+          formulaCards: source.formulaCards,
+        },
+        activeAccount.aiConfig.deepseek,
+      )
+      if (result.questions.length === 0) {
+        throw new Error('本次未生成可用题目，请稍后重试。')
+      }
+      saveQuizDraft({
+        accountId: activeAccount.id,
+        subjectId: source.subjectId,
+        direction: source.direction,
+        config: {
+          mode: 'chapter',
+          difficulty: 'basic',
+          typePreset: 'mixed',
+          chapterId: chapter.id,
+        },
+        questions: result.questions,
+        currentIndex: 0,
+        states: {},
+        attemptIds: {},
+        source: result.source,
+        notice: `来源：课堂讲义 · ${source.title ?? chapter.title}（共 ${result.questions.length} 道巩固题）`,
+        updatedAt: new Date().toISOString(),
+      })
+      navigate('/quiz')
+    } catch (err) {
+      setLectureError(err instanceof Error ? err.message : '讲义出题失败，请稍后重试。')
+    } finally {
+      setLectureQuizLoading(false)
+    }
+  }
 
   function resetWorkspaceForSubject() {
     setAnalysis(null)
@@ -607,6 +681,7 @@ export function Mistakes() {
                 {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
                 {analyzing ? '正在识别题目与错因…' : 'AI 识别题目与错因分析'}
               </button>
+              <QuotaCostHint provider="qwen" config={activeAccount.aiConfig.qwenVision} />
               <span
                 className={`chip ${
                   visionDemoMode ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
@@ -733,7 +808,9 @@ export function Mistakes() {
           <section className="card space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-semibold text-text">错题本</h3>
+                <h3 className="inline-flex items-center gap-2 font-semibold text-text">
+                  错题本 <FreeReviewBadge />
+                </h3>
                 <p className="mt-0.5 text-xs text-text-subtle">
                   共 {mistakes.length} 道，待复盘 {pendingCount} 道；切换“已掌握”可回升掌握度。
                 </p>
@@ -990,6 +1067,7 @@ export function Mistakes() {
                 {summarizing ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
                 {summarizing ? '正在提炼大纲与公式…' : '提炼知识大纲与公式速查卡'}
               </button>
+              <QuotaCostHint provider="deepseek" config={activeAccount.aiConfig.deepseek} />
               <span
                 className={`chip ${
                   deepseekReady ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'
@@ -1110,6 +1188,32 @@ export function Mistakes() {
                   ))}
                 </div>
               </div>
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={lectureQuizLoading}
+                  onClick={() =>
+                    void handleLectureQuiz({
+                      subjectId: subject,
+                      direction: effDirection,
+                      chapterId: summary.chapterId,
+                      title: summary.title,
+                      outline: summary.outline,
+                      formulaCards: summary.formulaItems.map((item) => item.latex),
+                    })
+                  }
+                >
+                  {lectureQuizLoading ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <Wand2 size={15} />
+                  )}
+                  根据本节讲义出 3 道巩固题 →
+                </button>
+                <QuotaCostHint provider="deepseek" config={activeAccount.aiConfig.deepseek} />
+              </div>
             </section>
           )}
 
@@ -1126,8 +1230,6 @@ export function Mistakes() {
             ) : (
               <ul className="mt-2 divide-y divide-border">
                 {notes.map((note) => {
-                  const lectureIds =
-                    chapters.find((c) => c.id === note.chapterId)?.knowledge.map((k) => k.id) ?? []
                   return (
                   <li key={note.id} className="flex items-start gap-3 py-2.5">
                     <button
@@ -1160,17 +1262,27 @@ export function Mistakes() {
                     </button>
                     <button
                       type="button"
-                      className="btn-ghost shrink-0 p-1.5 text-accent disabled:opacity-40"
-                      disabled={lectureIds.length === 0}
-                      aria-label="就这些知识点出 3 题"
-                      title={lectureIds.length === 0 ? '该笔记未关联章节，暂不可出题' : '就这些知识点出 3 题'}
+                      className="btn-secondary shrink-0 px-2 py-1 text-xs text-accent disabled:opacity-40"
+                      disabled={lectureQuizLoading}
+                      title="根据该课堂总结出 3 道巩固题"
                       onClick={() =>
-                        navigate(
-                          `/quiz?subject=${note.subjectId}&targets=${lectureIds.join(',')}${note.direction ? `&direction=${note.direction}` : ''}`,
-                        )
+                        void handleLectureQuiz({
+                          subjectId: note.subjectId,
+                          direction: note.direction,
+                          chapterId: note.chapterId,
+                          title: note.title,
+                          outline: note.outline,
+                          formulaCards:
+                            note.formulaItems?.map((item) => item.latex) ?? note.formulaCards,
+                        })
                       }
                     >
-                      <Wand2 size={15} />
+                      {lectureQuizLoading ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Wand2 size={13} />
+                      )}
+                      出 3 题
                     </button>
                     <button
                       type="button"

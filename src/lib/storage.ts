@@ -3,6 +3,7 @@ import type {
   AccountStudyData,
   DiagnosticQuestion,
   DiagnosticResult,
+  DisputeReason,
   EnglishDirection,
   GoalLevel,
   GradeLevel,
@@ -130,6 +131,10 @@ export interface QuizQuestionDraftState {
   grade?: HandwritingGradeResult
   hintUsed?: boolean
   savedMistake?: boolean
+  /** 是否已标记为争议题（该次作答暂不计入掌握度） */
+  disputed?: boolean
+  /** 争议原因 */
+  disputeReason?: DisputeReason
 }
 
 /** 一组进行中的练习草稿 */

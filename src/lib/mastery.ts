@@ -228,7 +228,24 @@ export function recomputeKnowledgeNodes(
   }
 
   return nodes.map((node) => {
-    const evidence = byKnowledge.get(node.id) ?? []
+    const rawEvidence = byKnowledge.get(node.id) ?? []
+    // 争议题撤分：被标记 disputed 的作答既不参与掌握度，也不参与复习排期与错因紧迫度
+    const evidence = rawEvidence.filter((attempt) => attempt.disputed !== true)
+    if (rawEvidence.length > 0 && evidence.length === 0) {
+      return {
+        ...node,
+        masteryScore: 0,
+        isWeak: false,
+        masteryLevel: 'unassessed',
+        evidenceCount: 0,
+        masteryBasis: '当前作答均已标记争议，暂不计入掌握度',
+        isStableMastered: false,
+        lastPracticedAt: undefined,
+        nextReviewAt: undefined,
+        reviewUrgency: 'normal',
+        daysSincePractice: undefined,
+      }
+    }
     if (evidence.length === 0) {
       if (node.masteryScore > 0) {
         // 旧版快照兼容：保留历史分数与薄弱标记，提示等待新证据重算

@@ -8,7 +8,14 @@ import {
 } from 'react'
 import { createAccount, createGuestAccount, genId } from '@/data/defaults'
 import { getAllKnowledge, getChapters, progressKey } from '@/data/curriculum'
-import { getDemoAttempts, getDemoMastery, getDemoStudyPlan } from '@/data/demo'
+import {
+  buildSevenDayDemoStudyData,
+  DEMO_PROFILE_NICKNAME,
+  ensureDemoStudyData,
+  getDemoAttempts,
+  getDemoMastery,
+  getDemoStudyPlan,
+} from '@/data/demo'
 import {
   loadAccountStore,
   loadDiagnosticDrafts,
@@ -48,7 +55,11 @@ import {
   validateSnapshot,
 } from '@/lib/snapshot'
 import type { StudyArchiveSnapshot } from '@/lib/snapshot'
-import { generateAdaptiveQuiz, generateDiagnosticQuiz } from '@/services/aiClient'
+import {
+  generateAdaptiveQuiz,
+  generateDiagnosticQuiz,
+  isChoiceQuestionConsistent,
+} from '@/services/aiClient'
 import type { AdaptiveQuizParams } from '@/services/aiClient'
 import { QUIZ_DIFFICULTY_LABELS, QUIZ_MODE_LABELS } from '@/types/study'
 import {
@@ -68,6 +79,7 @@ import type {
   AIConfig,
   AttemptRecord,
   DiagnosticResult,
+  DisputeReason,
   EnglishDirection,
   ErrorType,
   GradeLevel,
@@ -101,6 +113,8 @@ function isValidQuizQuestion(question: QuizQuestion): boolean {
     if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= options.length) {
       return false
     }
+    // 重复选项 / 解析与答案冲突的坏题直接拒收
+    if (!isChoiceQuestionConsistent(options, answerIndex, question.explanation)) return false
   }
   return true
 }
@@ -116,11 +130,17 @@ function ensureGuest(store: AccountStore | null): AccountStore {
   const accounts = store?.accounts ?? []
   const hasGuest = accounts.some((a) => a.id === 'guest')
   const finalAccounts = hasGuest ? accounts : [createGuestAccount(), ...accounts]
+  // 游客空间即 7 天示例学习档案：统一昵称与学段，确保评委看到一致身份
+  const normalizedAccounts = finalAccounts.map((account) =>
+    account.id === 'guest'
+      ? { ...account, nickname: DEMO_PROFILE_NICKNAME, grade: 'undergrad_1' as const }
+      : account,
+  )
   const activeId =
     store?.activeAccountId && finalAccounts.some((a) => a.id === store.activeAccountId)
       ? store.activeAccountId
       : 'guest'
-  return { activeAccountId: activeId, accounts: finalAccounts }
+  return { activeAccountId: activeId, accounts: normalizedAccounts }
 }
 
 /** 云端同步变更签名：仅学习数据更新时间与昵称 / 年级变化才触发推送 */
@@ -130,7 +150,9 @@ function accountSyncSignature(account: AccountProfile, data: AccountStudyData | 
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [store, setStore] = useState<AccountStore>(() => ensureGuest(loadAccountStore()))
-  const [studyStore, setStudyStore] = useState<StudyDataStore>(() => loadStudyStore())
+  const [studyStore, setStudyStore] = useState<StudyDataStore>(() =>
+    ensureDemoStudyData(loadStudyStore()),
+  )
 
   /* ---------- 云端同步状态 ---------- */
   const [cloudConfigured, setCloudConfigured] = useState<boolean>(() => isSupabaseConfigured())
@@ -640,6 +662,109 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [recordAttempt, getKnowledgeNodes],
   )
+
+  /**
+   * 标记 / 撤销某次作答为争议题：
+   * - 标记后该次作答立即从掌握度统计中排除，并基于该学科全部有效证据重算知识点；
+   * - 撤销后恢复计入，同样全量重算，绝不只改局部字段。
+   */
+  const markAttemptDisputed = useCallback(
+    (
+      attemptId: string,
+      reason: DisputeReason,
+      restore = false,
+    ): { updated: boolean; node: KnowledgeNode | null } => {
+      const accountId = storeRef.current.activeAccountId
+      const data = studyStoreRef.current[accountId] ?? createEmptyAccountStudyData()
+      const target = (data.attempts ?? []).find((item) => item.attemptId === attemptId)
+      if (!target) return { updated: false, node: null }
+
+      const key = progressKey(target.subjectId, target.direction)
+      const now = new Date().toISOString()
+      const nextAttempts = (data.attempts ?? []).map((item) =>
+        item.attemptId === attemptId
+          ? restore
+            ? {
+                ...item,
+                disputed: undefined,
+                disputeReason: undefined,
+                disputedAt: undefined,
+              }
+            : { ...item, disputed: true, disputeReason: reason, disputedAt: now }
+          : item,
+      )
+      const account = storeRef.current.accounts.find((item) => item.id === accountId)
+      const baseNodes =
+        data.knowledgeByKey[key] ??
+        (account?.isGuest
+          ? getDemoMastery(target.subjectId, target.direction)
+          : getAllKnowledge(target.subjectId, target.direction))
+      const nodes = recomputeKnowledgeNodes(baseNodes, nextAttempts, { now: new Date(now) })
+      const node = nodes.find((item) => item.id === target.knowledgeId) ?? null
+
+      setStudyStore((prev) => {
+        const current = prev[accountId] ?? createEmptyAccountStudyData()
+        const currentAttempts = (current.attempts ?? []).map((item) =>
+          item.attemptId === attemptId
+            ? restore
+              ? {
+                  ...item,
+                  disputed: undefined,
+                  disputeReason: undefined,
+                  disputedAt: undefined,
+                }
+              : { ...item, disputed: true, disputeReason: reason, disputedAt: now }
+            : item,
+        )
+        const currentBaseNodes = current.knowledgeByKey[key] ?? baseNodes
+        return {
+          ...prev,
+          [accountId]: {
+            ...current,
+            attempts: currentAttempts,
+            knowledgeByKey: {
+              ...current.knowledgeByKey,
+              [key]: recomputeKnowledgeNodes(currentBaseNodes, currentAttempts, {
+                now: new Date(now),
+              }),
+            },
+            updatedAt: now,
+          },
+        }
+      })
+
+      // 同步本地练习草稿中的争议状态，刷新页面后仍能正确展示
+      const drafts = loadQuizDrafts()
+      let changed = false
+      for (const draft of Object.values(drafts)) {
+        for (const [questionId, mappedAttemptId] of Object.entries(draft.attemptIds)) {
+          if (mappedAttemptId !== attemptId) continue
+          const state = draft.states[questionId] ?? {}
+          draft.states[questionId] = restore
+            ? { ...state, disputed: undefined, disputeReason: undefined }
+            : { ...state, disputed: true, disputeReason: reason }
+          changed = true
+        }
+      }
+      if (changed) {
+        for (const draft of Object.values(drafts)) saveQuizDraft(draft)
+        setQuizDrafts(loadQuizDrafts())
+      }
+
+      return { updated: true, node }
+    },
+    [],
+  )
+
+  /** 一键重置 7 天示例学习档案为干净初始状态（供评委多轮演示） */
+  const resetDemoProfile = useCallback(() => {
+    removeAccountDrafts('guest')
+    setQuizDrafts(loadQuizDrafts())
+    setDiagnosticDrafts(loadDiagnosticDrafts())
+    setPendingJobs(loadPendingJobs())
+    setStudyStore((prev) => ({ ...prev, guest: buildSevenDayDemoStudyData() }))
+    setStore((prev) => ({ ...prev, activeAccountId: 'guest' }))
+  }, [])
 
   /* ---------- 进行中草稿与后台生成任务 ---------- */
 
@@ -1416,7 +1541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return
     }
     const account = store.accounts.find((item) => item.id === store.activeAccountId)
-    if (!account || account.cloudUserId !== cloudUser.id) return
+    if (!account || account.isGuest || account.cloudUserId !== cloudUser.id) return
     const data = studyStore[account.id]
     if (accountSyncSignature(account, data) === lastSyncedSignatureRef.current) return
     if (syncingRef.current) return
@@ -1467,6 +1592,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patchStudyPlan,
       recordAttempt,
       getAttempts,
+      markAttemptDisputed,
+      resetDemoProfile,
       applyQuizOutcome,
       quizDrafts,
       diagnosticDrafts,
@@ -1526,6 +1653,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       patchStudyPlan,
       recordAttempt,
       getAttempts,
+      markAttemptDisputed,
+      resetDemoProfile,
       applyQuizOutcome,
       quizDrafts,
       diagnosticDrafts,

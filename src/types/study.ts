@@ -141,6 +141,19 @@ export type ErrorType =
 /** 单次作答证据来源 */
 export type AttemptSource = 'diagnostic' | 'quiz' | 'mistake' | 'review'
 
+/**
+ * 争议题标记原因（学生认为 AI 题目 / 答案 / 解析不可信或超纲）。
+ * 标记后该次作答立即从掌握度统计中排除，撤销标记后恢复计入。
+ */
+export type DisputeReason = 'question_error' | 'answer_error' | 'unclear_explanation' | 'out_of_scope'
+
+export const DISPUTE_REASON_LABELS: Record<DisputeReason, string> = {
+  question_error: '题目有误',
+  answer_error: '答案有误',
+  unclear_explanation: '解析看不懂',
+  out_of_scope: '超出学习范围',
+}
+
 /** 单次作答记录：全站掌握度计算的唯一证据，attemptId 为幂等去重主键 */
 export interface AttemptRecord {
   attemptId: string
@@ -154,6 +167,12 @@ export interface AttemptRecord {
   source: AttemptSource
   /** 预留给争议题撤分：计算时自动排除 disputed === true */
   disputed?: boolean
+  /** 争议原因（仅 disputed === true 时有效） */
+  disputeReason?: DisputeReason
+  /** 标记争议的时间（ISO） */
+  disputedAt?: string
+  /** 对应题目 id，便于从题目快速定位作答记录 */
+  questionId?: string
   /** 6 大标准错因分类（AI 识别或学生手改确认） */
   errorType?: ErrorType
   createdAt: string
@@ -263,6 +282,8 @@ export interface DiagnosticQuestion {
   explanation?: string
   /** 可选的逐题对错说明 */
   userCorrectnessNote?: string
+  /** 对应作答证据 id，便于在摸底报告中标记争议题并撤分 */
+  attemptId?: string
 }
 
 export interface DiagnosticReport {
@@ -529,6 +550,10 @@ export interface QuizHistoryAnswer {
   score?: number
   /** 主观题逐行批改结果 */
   grade?: HandwritingGradeResult
+  /** 该题是否已标记争议（争议题暂不计入掌握度） */
+  disputed?: boolean
+  /** 争议原因 */
+  disputeReason?: DisputeReason
 }
 
 /** 一组已完成练习的归档记录（不重复消耗 AI 额度即可回看原题与解析） */
@@ -567,6 +592,8 @@ export interface AccountStudyData {
   attempts?: AttemptRecord[]
   /** 历史练习记录（每账号最多保留最近 10 组） */
   quizHistory?: QuizHistoryRecord[]
+  /** 7 天示例学习档案版本号（仅游客示例档案使用，便于一键重置与升级） */
+  demoProfileVersion?: number
   /** 学习数据最后更新时间（ISO），用于云端时间戳对比同步 */
   updatedAt?: string
 }

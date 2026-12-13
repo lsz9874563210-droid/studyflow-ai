@@ -39,6 +39,7 @@ export function AccountSwitcher() {
     cloudError,
     cloudSignOut,
     syncNow,
+    resetDemoProfile,
   } = useApp()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -132,6 +133,30 @@ export function AccountSwitcher() {
 
           <div className="my-1.5 h-px bg-border" />
 
+          {activeAccount.isGuest ? (
+            <button
+              type="button"
+              onClick={() => {
+                resetDemoProfile()
+                setOpen(false)
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs text-text-muted hover:bg-surface-2"
+            >
+              <RefreshCw size={13} /> 重置 7 天示例学习档案
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveAccount('guest')
+                setOpen(false)
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs text-accent hover:bg-accent-soft"
+            >
+              <Sparkles size={13} /> 体验 7 天示例学习档案
+            </button>
+          )}
+
           {!creating ? (
             <button
               type="button"
@@ -180,6 +205,11 @@ export function AccountSwitcher() {
             <div className="px-1 py-1 text-xs font-medium uppercase tracking-wide text-text-subtle">
               云端账号（跨端同步）
             </div>
+            {activeAccount.isGuest && (
+              <p className="px-1 pb-1.5 text-xs leading-relaxed text-text-subtle">
+                云端同步仅对个人学习账号开放，请先创建并切换到个人账号后再登录。
+              </p>
+            )}
             {cloudUser ? (
               <div className="space-y-2 px-1 pt-0.5">
                 <div className="flex items-center justify-between gap-2">

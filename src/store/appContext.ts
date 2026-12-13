@@ -16,6 +16,7 @@ import type {
   AIConfig,
   AttemptRecord,
   DiagnosticResult,
+  DisputeReason,
   EnglishDirection,
   ErrorType,
   GradeLevel,
@@ -88,6 +89,17 @@ export interface AppContextValue {
   recordAttempt: (attempt: AttemptRecord) => { added: boolean; node: KnowledgeNode | null }
   /** 读取该学科（子方向）的全部作答证据 */
   getAttempts: (subjectId: SubjectId, direction?: EnglishDirection) => AttemptRecord[]
+  /**
+   * 标记 / 撤销某次作答为争议题，并立即联动重算该知识点与全站掌握度。
+   * restore === true 时恢复计入。
+   */
+  markAttemptDisputed: (
+    attemptId: string,
+    reason: DisputeReason,
+    restore?: boolean,
+  ) => { updated: boolean; node: KnowledgeNode | null }
+  /** 一键把 7 天示例学习档案重置为干净初始状态 */
+  resetDemoProfile: () => void
   /** 兼容旧调用：内部转发到带唯一 attemptId 的幂等计分逻辑，返回掌握度变化 */
   applyQuizOutcome: (
     subjectId: SubjectId,

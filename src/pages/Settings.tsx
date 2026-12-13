@@ -817,6 +817,12 @@ function SettingsPanel() {
           </span>
         </div>
 
+        {activeAccount.isGuest && (
+          <div className="mt-3 rounded-md bg-warning-soft px-3 py-2.5 text-xs leading-relaxed text-warning">
+            当前处于 7 天示例学习档案：云端同步仅对个人学习账号开放，示例数据不会上传。请先在顶部切换处创建并切换到个人账号后再登录同步。
+          </div>
+        )}
+
         {!cloudConfigured ? (
           <>
             <div className="mt-3 flex items-start gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm">

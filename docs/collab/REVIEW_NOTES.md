@@ -4,26 +4,31 @@
 
 ---
 
-## 第 2 阶段审查记录（2026-12-13）
+## 第 3 阶段审查记录（2026-12-13）
 
-- 审查对象：`main` 分支提交 `d860f73`（模块 2：三大学科摸底诊断闭环 + 5 项前置修复）
-- 总体结论：**高质量验收通过（核心闭环与安全规范 100% 达标；仅检出 3 处极轻度体验细节，并入第 3 阶段前置微修）**
+- 审查对象：`main` 分支提交 `b87ee1b`（模块 3：3 项体验微修 + 动态排课引擎 + 每日打卡反哺掌握度 + 学习概览联动）
+- 总体结论：**高质量验收通过（前 3 项体验微修全部落实，动态排课与打卡闭环严谨，全仓安全与排版零违规；仅 1 处小体验联动纳入第 4 阶段前置微修）**
 
 ### 1. 核对结果汇总
 
 | 检查项 | 结果 | 核对依据 |
 | --- | --- | --- |
-| 第 1 阶段 5 项前置修复 | 全部通过 | `getChapters` 默认回退首方向；JSX 双反斜杠已修复（扫描 0 处）；全仓直角引号扫描 0 处；`Settings.tsx` 保存与冗余项已清理；`idb` 已迁入 `dependencies` |
-| 三大学科完整大纲 | 通过 | 金融学 8 章 38 知识点、高等数学 9 章 43 知识点、英语三子方向（CET-4/CET-6/IELTS）共 13 章节组 39 知识点，无外部知识库与 PDF 残留 |
-| AI 出题与降级兜底 | 通过 | `aiClient.ts` 统一收口 `generateDiagnosticQuiz`，限定已学范围出 5 题，具备健壮 JSON 提取、防超纲校验与本地示范题库（`diagnosticDemo.ts`）无缝降级 |
-| 批改、持久化与概览联动 | 通过 | `diagnostic.ts` 纯前端确定性判分与掌握度初始化；LocalStorage 按 `accountId` 隔离持久化；`Overview.tsx` 已真实联动已学掌握度、进度章节与英语子方向切换 |
-| 安全与构建 | 通过 | 0 硬编码 Key、0 散落 `fetch`、`tsc -b && vite build` 零错误、`oxlint` 零 error 且新增代码零 warning |
+| 第 2 阶段 3 项前置微修 | 全部通过 | 游客年级切换（局部 `surveyGrade`）、`/subject` 进度自动回填、`deleteAccount` 同步清理 `studyStore[id]` 全部到位 |
+| 动态排课引擎与降级兜底 | 通过 | 新增 `src/lib/planner.ts`（3~30 天、20~240 分钟、逐日分钟和严格相等、补弱 + 推新）；`aiClient.ts` 的 `generateStudyPlan` 具备严格 ID/边界/时长校验与无感降级 |
+| 打卡反哺掌握度闭环 | 通过 | `AppContext.tsx` 的 `toggleStudyTask` 记录 `masteryDeltaApplied`，勾选 `+5`（封顶 95）、取消对称回退，彻底杜绝刷分；新课任务完成激活章节知识点 |
+| 首页概览与数据隔离 | 通过 | `Overview.tsx` 新增今日课表进度条与最多 3 条待办直接打卡，与 `DailyPlan.tsx` 共用同一状态源；英语 `cet4 / cet6 / ielts` 与多账号按 `accountId` + `progressKey` 完全隔离 |
+| 安全、排版与构建 | 通过 | 0 硬编码 API Key、0 散落 `fetch`、0 PDF 残留、0 直角引号、0 KaTeX 双反斜杠瑕疵；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
 
-### 2. 检出的 3 处轻度体验细节（列入第 3 阶段前置微修）
+### 2. 检出的 1 处小体验补强（列入第 4 阶段前置微修）
 
-1. **游客模式调研年级无法切换**：`src/pages/SubjectDiagnostic.tsx:120-123` 的 `handleGradeChange` 在 `activeAccount.isGuest` 时直接跳过，且后续出题与报告直接读取 `activeAccount.grade`，导致评委在免登录游客模式下点击切换本/研年级不生效。建议引入局部 `surveyGrade` 状态，个人账号修改同步回写账号资料，游客模式修改也立即生效于本次摸底与报告。
-2. **首次进入 `/subject` 未自动回填上次已选进度**：`src/pages/SubjectDiagnostic.tsx:81` 初始化 `currentChapterId` 为 `null`，仅在手动切换学科/子方向时才读 `getProgress`，用户从 `/overview` 回到 `/subject` 时默认学科上次勾选的章节不会自动回显。
-3. **删除账号未清理学习状态缓存**：`src/store/AppContext.tsx:114-122` 的 `deleteAccount` 仅删除账号列表项，建议顺手清理 `studyStore[id]` 避免残留孤儿数据。
+- **新课打卡同步推进章节进度显示**：`src/store/AppContext.tsx` 的 `toggleStudyTask` 在完成 `new_chapter` 任务激活该章知识点为 `isLearned: true` 时，建议顺带比较该章 `order` 与当前 `progressByKey[key]` 的章节序号，若更靠后则同步更新 `progressByKey[key].currentChapterId`，确保首页概览卡片上的“当前进度：第 X 章”与已学知识点数完全同步。
+
+---
+
+## 第 2 阶段审查记录（2026-12-13）
+
+- 审查对象：`main` 分支提交 `d860f73`（模块 2：三大学科摸底诊断闭环 + 5 项前置修复）
+- 总体结论：**验收通过**（检出的 3 处体验细节已在 `b87ee1b` 中全部修补完成）。
 
 ---
 

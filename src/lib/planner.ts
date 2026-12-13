@@ -53,12 +53,98 @@ function monFirstWeekday(date: Date): number {
   return (date.getDay() + 6) % 7
 }
 
-/** 某一天（dayIndex 从 1 开始）可用的学习分钟数：15 分钟模式 / 按星期分配 / 统一时长 */
-function minutesForDay(dayIndex: number, params: StudyPlanParams): number {
+/** 某一天（dayIndex 从 1 开始）可用的学习分钟数：15 分钟模式 / 按星期分配 / 统一时长。
+ *  V1.2.2：导出供 aiClient 的 AI 课表校验与本地引擎同源使用，fastMode 恒为 15，weeklyMinutes 允许 0（休整日）。 */
+export function minutesForDay(dayIndex: number, params: StudyPlanParams): number {
   if (params.fastMode) return 15
   const start = params.startDate ? startOfDay(new Date(params.startDate)) : startOfDay(new Date())
   const target = new Date(start.getTime() + (dayIndex - 1) * MS_PER_DAY)
   return params.weeklyMinutes?.[monFirstWeekday(target)] ?? params.dailyMinutes
+}
+
+/**
+ * 统一计算本次排课的有效总天数：与本地引擎同源。
+ * 填了 examDate 则按倒计时推算（1~30 天），否则按 totalDays（3~30 天）。
+ */
+export function effectiveTotalDays(params: StudyPlanParams): number {
+  let totalDays = clampInteger(params.totalDays, 3, 30)
+  if (params.examDate) {
+    const start = startOfDay(new Date(params.startDate ?? new Date().toISOString()))
+    const exam = startOfDay(new Date(params.examDate))
+    const diff = Math.round((exam.getTime() - start.getTime()) / MS_PER_DAY) + 1
+    totalDays = clampInteger(diff, 1, 30)
+  }
+  return totalDays
+}
+
+/** 统一计算每日基础时长（与本地引擎同源，夹取 20~240 分钟），fastMode / weeklyMinutes 仍由 minutesForDay 决定 */
+export function effectiveDailyMinutes(params: StudyPlanParams): number {
+  return clampInteger(params.dailyMinutes, 20, 240)
+}
+
+/** 把一组任务分钟数平滑缩放到严格等于 target（每条至少 5 分钟），用于修正 AI 任务总时长偏差 */
+export function scaleTaskMinutes(values: number[], target: number): number[] {
+  const n = values.length
+  if (n === 0) return []
+  const minPerTask = 5
+  const total = values.reduce((sum, v) => sum + (Number.isFinite(v) ? v : 0), 0)
+  if (total <= 0) {
+    const base = Math.max(minPerTask, Math.floor(target / n))
+    // 保底分布：若 base*n 超过 target，则退化为平均分配并允许单条低于 5（仅极端 target 过小时）
+    if (base * n > target) {
+      const b = Math.floor(target / n)
+      const rem = target - b * n
+      return values.map((_, i) => b + (i < rem ? 1 : 0))
+    }
+    const rem = target - base * n
+    return values.map((_, i) => base + (i < rem ? 1 : 0))
+  }
+  const scaled = values.map((v) => Math.max(minPerTask, Math.round((Math.max(0, v) / total) * target)))
+  let sum = scaled.reduce((a, b) => a + b, 0)
+  let i = 0
+  // 修正四舍五入漂移，直到严格等于 target 或无可调空间
+  while (sum !== target && i < n * 8) {
+    const idx = i % n
+    if (sum < target) {
+      scaled[idx] += 1
+      sum += 1
+    } else if (scaled[idx] > minPerTask) {
+      scaled[idx] -= 1
+      sum -= 1
+    }
+    i += 1
+  }
+  if (sum !== target) {
+    const base = Math.max(1, Math.floor(target / n))
+    const rem = target - base * n
+    return values.map((_, idx) => base + (idx < rem ? 1 : 0))
+  }
+  return scaled
+}
+
+/**
+ * 为 AI 漏排的某一天本地补 1 条任务（优先薄弱点复盘，其次未学新课，最后综合练习）。
+ * 仅在 normalizeStudyTasks 发现该天 0 任务时调用，绝不整份回退。
+ */
+export function buildFallbackTaskForDay(dayIndex: number, params: StudyPlanParams, minutes: number): StudyTask {
+  const weakNodes = [...params.learnedWeakNodes]
+    .filter((node) => node.isLearned)
+    .sort((a, b) => a.masteryScore - b.masteryScore)
+  const unlearned = [...params.unlearnedChapters].sort((a, b) => a.order - b.order)
+  let draft: TaskDraft
+  if (weakNodes.length > 0 && (unlearned.length === 0 || dayIndex % 2 === 1)) {
+    draft = reviewDraft(weakNodes[(dayIndex - 1) % weakNodes.length], params.allChapters, 'review')
+  } else if (unlearned.length > 0) {
+    draft = newChapterDraft(unlearned[(dayIndex - 1) % unlearned.length], params.goal)
+  } else if (weakNodes.length > 0) {
+    draft = reviewDraft(weakNodes[(dayIndex - 1) % weakNodes.length], params.allChapters, 'practice')
+  } else {
+    const chapter = params.allChapters.length
+      ? params.allChapters[(dayIndex - 1) % params.allChapters.length]
+      : undefined
+    draft = practiceDraft(chapter, params.goal, dayIndex - 1)
+  }
+  return { ...draft, id: genId('task'), dayIndex, minutes, completed: false }
 }
 
 function allocateTasks(drafts: TaskDraft[], dayIndex: number, dailyMinutes: number): StudyTask[] {
@@ -120,14 +206,9 @@ function practiceDraft(chapter: ChapterNode | undefined, goal: GoalLevel, index:
  */
 export function buildLocalStudyPlan(params: StudyPlanParams, accountId: string): StudyPlan {
   const startDate = params.startDate ?? new Date().toISOString()
-  let totalDays = clampInteger(params.totalDays, 3, 30)
-  if (params.examDate) {
-    const start = startOfDay(new Date(startDate))
-    const exam = startOfDay(new Date(params.examDate))
-    const diff = Math.round((exam.getTime() - start.getTime()) / MS_PER_DAY) + 1
-    totalDays = clampInteger(diff, 1, 30)
-  }
-  const dailyMinutes = clampInteger(params.dailyMinutes, 20, 240)
+  // V1.2.2：与 AI 排课校验共用同一套有效参数计算（examDate 倒计时 / fastMode / weeklyMinutes 0 休整日）
+  const totalDays = effectiveTotalDays(params)
+  const dailyMinutes = effectiveDailyMinutes(params)
   const weakNodes = [...params.learnedWeakNodes]
     .filter((node) => node.isLearned)
     .sort((a, b) => a.masteryScore - b.masteryScore)

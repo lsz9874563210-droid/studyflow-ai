@@ -18,8 +18,9 @@ import {
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { generateStudyPlan } from '@/services/aiClient'
 import { useApp } from '@/store/appContext'
-import { examCountdownDays, rolloverUnfinishedTasks } from '@/lib/planner'
+import { effectiveDailyMinutes, effectiveTotalDays, examCountdownDays, rolloverUnfinishedTasks } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
+import { getPublicQuotaSnapshot } from '@/lib/publicQuota'
 import { resolveLearnedKnowledgeIds } from '@/lib/diagnostic'
 import { computeGrowthSummary } from '@/lib/growth'
 import { QuotaCostHint, QuotaExhaustedBanner } from '@/components/QuotaHint'
@@ -139,7 +140,13 @@ export function DailyPlan() {
     setGenerationError(null)
     setNotice(null)
     setPlanFallbackReason(null)
-    const params: StudyPlanParams = {
+    // V1.2.2：按星期分配若 7 天全为 0 分钟，拦截并提示，绝不产出空课表
+    if (showWeekly && weeklyMinutes.every((m) => m <= 0)) {
+      setGenerationError('按星期分配不能 7 天全部为 0 分钟，请至少保留 1 天用于学习。')
+      setLoading(false)
+      return
+    }
+    const rawParams: StudyPlanParams = {
       grade: displayGrade,
       gradeLabel: GRADE_LABELS[displayGrade],
       subjectId: subject,
@@ -159,6 +166,12 @@ export function DailyPlan() {
       fastMode,
       startDate: new Date().toISOString(),
     }
+    // V1.2.2：与本地引擎同源的有效总天数 / 基础时长（examDate 倒计时 / 夹取），保证 AI 与本地口径一致
+    const params: StudyPlanParams = {
+      ...rawParams,
+      totalDays: effectiveTotalDays(rawParams),
+      dailyMinutes: effectiveDailyMinutes(rawParams),
+    }
     try {
       const { plan: nextPlan, fallbackReason } = await generateStudyPlan(
         params,
@@ -173,7 +186,9 @@ export function DailyPlan() {
         nextPlan.source === 'deepseek'
           ? 'DeepSeek 专属课表已生成。'
           : nextPlan.source === 'public'
-            ? '公共免费真 AI 已生成专属课表（本次消耗 1 次免费体验额度）。'
+            ? getPublicQuotaSnapshot().passcodeUnlocked
+              ? '公共免费真 AI 已生成专属课表（通行码已解锁 · 不消耗公共额度）。'
+              : '公共免费真 AI 已生成专属课表（本次消耗 1 次免费体验额度）。'
             : '智能动态课表已生成，每天任务时长已按你的投入自动分配。',
       )
     } catch (error) {
@@ -229,6 +244,9 @@ export function DailyPlan() {
                 type="button"
                 onClick={() => {
                   setSubject(item.id)
+                  // V1.2.2：切换学科时清空旧课表的生成报错与兜底原因，避免残留误导
+                  setGenerationError(null)
+                  setPlanFallbackReason(null)
                   setNotice(null)
                   setFilter('all')
                 }}
@@ -252,6 +270,9 @@ export function DailyPlan() {
                 type="button"
                 onClick={() => {
                   setDirection(item)
+                  // V1.2.2：切换英语子方向时清空旧课表的生成报错与兜底原因，避免残留误导
+                  setGenerationError(null)
+                  setPlanFallbackReason(null)
                   setNotice(null)
                   setFilter('all')
                 }}

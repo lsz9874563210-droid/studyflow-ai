@@ -653,4 +653,58 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 - 桌面快捷方式 `StudyFlow AI.lnk` 已重建，指向新免安装目录并沿用应用内嵌图标。
 - 打包时使用仓库内 Electron Node 运行时，并设置 `ELECTRON_NO_ASAR=1` 规避 asar 运行时对 electron-builder 打包的干扰；`release/` 仍未纳入 Git。
 
+---
+
+## 十五、V1.2.2 全学科稳定性与通行码体验热修复（2026-12-13）
+
+### 15.1 目标与范围
+
+依据 `docs/collab/NEXT_TASK.md`（提交 9e2b573，V1.2.2 热修复单）落地，不写单一学科特判，确保高等数学、金融学、英语（CET-4 / CET-6 / IELTS）全部统一受益：代理防截断、全学科 AI 排课通用自愈、其余 4 条 AI 链路通用容错、路演通行码全站明确展示。
+
+### 15.2 修复项 1：代理防截断
+
+| 位置 | 改动 |
+| --- | --- |
+| `functions/api/ai-proxy.ts` / `api/ai-proxy.ts` | `deepseek.maxTokens` 由 2048 提升至 4096（qwen 保持 2048），避免排课 / 考考我 / 课堂总结长文本在 2048 处被拦腰截断导致 JSON 断裂 |
+| `src/services/aiClient.ts` | `generateStudyPlan` 的 `maxTokens` 由 8192 下调至 4096，与服务端代理上限对齐；`generateDiagnosticQuiz` 由 2048 提升至 3072，覆盖高数带公式的 5 道摸底题 |
+
+### 15.3 修复项 2：全学科 AI 排课通用自愈
+
+- `src/lib/planner.ts` 抽离并导出与本地引擎同源的 `effectiveTotalDays` / `effectiveDailyMinutes` / `minutesForDay`，新增 `scaleTaskMinutes`（每日时长严格配平）与 `buildFallbackTaskForDay`（漏排单天兜底）。`buildLocalStudyPlan` 改为复用同一套有效参数，examDate 倒计时 / fastMode 15 分钟 / weeklyMinutes 含 0 分钟休整日（含 7 天全 0 防呆）口径完全一致。
+- `src/services/aiClient.ts` 的 `buildStudyPlanPrompt` 同步考试倒计时、fastMode、weeklyMinutes 休整日清单到提示词；零薄弱点时声明禁止输出 review、全已学时声明禁止输出 new_chapter；`description` 限 25 字、超过 10 天每天 1～2 条；JSON 示例 type 随约束动态切换。
+- `normalizeStudyTasks` 重写为容错自归一化：非薄弱 review 自动降级 practice、非未学 new_chapter 尝试用 knowledge.chapterId 补齐否则降级 practice、非法 ID / 名称微偏自动纠偏或清空、越界 dayIndex 直接丢弃不抛错；每日时长用 `minutesForDay` 配平、缺天用 `buildFallbackTaskForDay` 局部补全，仅当无可解析有效任务时才回退本地引擎。
+- `src/pages/DailyPlan.tsx`：handleGenerate 传入与本地引擎一致的 effective totalDays / dailyMinutes；按星期分配 7 天全 0 时前端拦截提示；切换学科 / 切换英语子方向时清空旧课表的生成报错与兜底原因，避免残留误导。
+
+### 15.4 修复项 3：其余 4 条 AI 链路通用容错
+
+| 场景 | 改动 |
+| --- | --- |
+| 选择题答案解析 | 新增共用 `parseChoiceAnswerIndex`，摸底与考考我统一兼容数字下标、A/B/C/D 字母（含 `A.` / `选项 C` 前缀、大小写）与完整选项文本，避免模型返回 `"answer":"B"` 被误判丢弃 |
+| 考考我知识点匹配 | `normalizeAdaptiveQuestion` 按 ID 精确 → 名称精确 → 去空白相等 → 名称包含模糊匹配，全部未命中时按题号轮询 `params.targets[index % length]` 保底，不再因单题知识点对不上整组回退演示题库 |
+| 缺题局部补齐 | 摸底 AI 已生成 ≥3 道合法真题、或考考我 ≥1 道时，保留全部合法 AI 真题，仅用同范围同难度本地示范题补齐所缺题量，不再整组扔掉回退演示题库 |
+| 错题识图 / 课堂总结 | 错题识图 knowledgeId 支持名称精确 / 模糊包含匹配，未命中取本学科首项保底；短课堂总结 outline ≥1 即放行，缺失标题与高频考点时自动从 outline 前 3 条精炼补齐 |
+
+### 15.5 修复项 4：路演通行码全站展示
+
+- `src/lib/publicQuota.ts` 的 `useAiRunSource` 返回值新增 `passcodeUnlocked` 字段；公共通道解锁时 label 改为「通行码已解锁 · 无限次使用」、detail 改为「不消耗公共免费额度」。
+- `src/components/layout/TopBar.tsx`：桌面徽标解锁时使用醒目 accent 正向样式；移动端修正写死余量的 Bug，解锁时展示「无限次」。
+- `src/components/QuotaHint.tsx`：`QuotaCostHint` 解锁时展示「通行码已解锁 · 无限次使用（不消耗公共额度）」且不依赖额度加载状态；`QuotaExhaustedBanner` 解锁时直接隐藏。
+- `src/components/AiTutorDrawer.tsx`：解锁时输入区提示改为「通行码已解锁 · 无限次对话（不消耗公共额度）」，`publicChannel` 判断纳入 passcode，剩余 0 也可正常发问。
+- 4 处成功提示文案：`DailyPlan` / `Mistakes` / `SubjectDiagnostic` / `AppContext` 在通行码解锁时同步切换为不消耗公共额度的表述。
+- `src/pages/Settings.tsx`：识图说明在解锁时改为「通行码已解锁，文本与识图均无限次使用，不消耗公共额度」，`visionPublicReady` 纳入 passcode。
+
+### 15.6 自检与验证
+
+- `tsc -b`：0 error。
+- `oxlint`：0 warning / 0 error（55 文件）。
+- `vite build`：成功，无 >500 kB chunk 告警（最大 chunk 406.78 kB）。
+- 临时回归脚本（98 项断言，跑完已删除，未入库）全部通过：覆盖金融学 / 高等数学 / 英语 CET-4 / CET-6 / IELTS 五组，验证 normalizeStudyTasks 降级清洗与每日配平、7 天全 0 防呆、零薄弱 / 全已学 Prompt 约束、examDate 倒计时、fastMode 15 分钟配平、scaleTaskMinutes 精确配平、兜底任务、parseChoiceAnswerIndex 全形态、演示题库全学科可用、本地排课每日时长合规。
+- 合规核对：V1.2.2 新增行 0 直角引号、0 硬编码 API Key（`git diff HEAD` 仅检查新增行确认）。
+
+### 15.7 合规与未做
+
+- 本轮未新增任何第三方 npm 包，未引入 `pdfjs-dist`，未做全局深色模式，未重打 Windows 安装包。
+- API Key 仍仅在前端本机加密存储，云同步与离线导出前强制剥离；`release/` 保持在 Git 之外。
+- 未做：历史演示 / 提示词 / 旧文档字符串中遗留的直角引号属于既有内容，不在本次热修范围内，建议另立清扫任务统一处理。
+
 

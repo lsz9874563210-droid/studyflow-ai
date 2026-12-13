@@ -23,6 +23,7 @@ import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { MathText } from '@/components/Math'
 import { KnowledgeMap } from '@/components/KnowledgeMap'
 import { QuotaCostHint } from '@/components/QuotaHint'
+import { getPublicQuotaSnapshot } from '@/lib/publicQuota'
 import { useApp } from '@/store/appContext'
 import {
   buildDiagnosticReport,
@@ -881,7 +882,10 @@ export function SubjectDiagnostic() {
               </>
             ) : draft.source === 'public' ? (
               <>
-                <Sparkles size={15} /> 公共免费真 AI 实时出题（本次消耗 1 次免费体验额度）
+                <Sparkles size={15} />{' '}
+                {getPublicQuotaSnapshot().passcodeUnlocked
+                  ? '公共免费真 AI 实时出题（通行码已解锁 · 不消耗公共额度）'
+                  : '公共免费真 AI 实时出题（本次消耗 1 次免费体验额度）'}
               </>
             ) : (
               <>

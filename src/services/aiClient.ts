@@ -26,7 +26,14 @@ import { getDemoLectureSummary, getDemoMistakeAnalysis } from '@/data/module4Dem
 import { generateDemoQuiz as generateModule5DemoQuiz, getDemoHandwritingGrade } from '@/data/module5Demo'
 import type { QuizTarget } from '@/data/module5Demo'
 import type { DiagnosticQuizParams } from '@/lib/diagnostic'
-import { buildLocalStudyPlan } from '@/lib/planner'
+import {
+  buildFallbackTaskForDay,
+  buildLocalStudyPlan,
+  effectiveDailyMinutes,
+  effectiveTotalDays,
+  minutesForDay,
+  scaleTaskMinutes,
+} from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
 import { ERROR_TYPE_CONFIG, normalizeErrorType } from '@/lib/errorTypes'
 import type {
@@ -667,6 +674,36 @@ function normalizeOptionText(value: string): string {
   return value.replace(/\s+/g, '').replace(/[，。；、,.;:：]/g, '').toLowerCase()
 }
 
+/**
+ * V1.2.2：统一解析选择题正确答案下标，摸底与考考我共用，彻底兼容：
+ *  - 数字 0..N-1 或数字字符串 "0".."3"；
+ *  - 选项字母 "A".."H"（含 "A." / "B " / "选项C" 等前缀，大小写不敏感）；
+ *  - 直接给出的选项文本（去前缀 / 去空白 / 归一化后匹配）。
+ * 解析失败返回 -1，由调用方决定是否判为坏题。
+ */
+function parseChoiceAnswerIndex(rawAnswer: unknown, options: string[]): number {
+  if (typeof rawAnswer === 'number' && Number.isInteger(rawAnswer)) {
+    if (rawAnswer >= 0 && rawAnswer < options.length) return rawAnswer
+  }
+  const text = asString(rawAnswer).trim()
+  if (!text) return -1
+  if (/^\d+$/.test(text)) {
+    const n = parseInt(text, 10)
+    if (n >= 0 && n < options.length) return n
+  }
+  const letterMatch = text.match(/[A-Ha-h]/)
+  if (letterMatch) {
+    const idx = letterMatch[0].toUpperCase().charCodeAt(0) - 65
+    if (idx >= 0 && idx < options.length) return idx
+  }
+  const normAns = normalizeOptionText(text)
+  if (normAns) {
+    const idx = options.findIndex((option) => normalizeOptionText(option) === normAns)
+    if (idx >= 0) return idx
+  }
+  return -1
+}
+
 /** 从解析文字中提取明确写出的选项字母（A/B/C/D），返回其下标；未提及返回 null */
 function readExplainedAnswerIndex(explanation: string, optionCount: number): number | null {
   if (!explanation) return null
@@ -713,16 +750,8 @@ function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): D
     : []
   if (options.length < 2) return null
 
-  let answerIdx = -1
-  const ans = raw.answer
-  if (typeof ans === 'number' && Number.isInteger(ans)) {
-    answerIdx = ans
-  } else if (typeof ans === 'string' && /^\d+$/.test(ans.trim())) {
-    answerIdx = parseInt(ans.trim(), 10)
-  } else if (typeof ans === 'string' && ans.trim()) {
-    const idx = options.findIndex((o) => o.trim() === ans.trim())
-    if (idx >= 0) answerIdx = idx
-  }
+  // V1.2.2：统一兼容数字 / 字母（A/B/C/D）/ 选项文本答案，避免模型返回 "answer":"B" 被误判丢弃
+  const answerIdx = parseChoiceAnswerIndex(raw.answer, options)
   if (answerIdx < 0 || answerIdx >= options.length) return null
 
   const explanation = restoreLatex(asString(raw.explanation).trim())
@@ -792,7 +821,8 @@ export async function generateDiagnosticQuiz(
       const { text, source } = await sendTextModel(
         deepseek,
         [{ role: 'user', content: buildPrompt(params) }],
-        { temperature: 0.6, maxTokens: 2048, json: true },
+        // V1.2.2：高数带大量公式的 5 道摸底题在 2048 处易截断，抬到 3072（仍受服务端 4096 上限约束）
+        { temperature: 0.6, maxTokens: 3072, json: true },
       )
       const parsed = parseModelJSON(text, 'DeepSeek 摸底出题')
       const rawArr: unknown = Array.isArray(parsed)
@@ -801,10 +831,27 @@ export async function generateDiagnosticQuiz(
       const arr: unknown[] = Array.isArray(rawArr) ? rawArr : []
       if (arr.length === 0) throw new Error('返回 JSON 结构异常（缺少 questions 数组）')
       const questions: DiagnosticQuestion[] = []
+      const seenStems = new Set<string>()
       for (const item of arr) {
         const q = normalizeRawQuestion(item as RawQuestion, params)
-        if (q) questions.push(q)
+        if (q && !seenStems.has(q.stem)) {
+          questions.push(q)
+          seenStems.add(q.stem)
+        }
         if (questions.length >= 5) break
+      }
+      // V1.2.2：AI 已成功生成 >=3 道合法真题时，不整组扔掉回退演示题库，
+      // 仅用同范围同难度的本地示范题补齐所缺的 1~2 道，保持总题量 5 道。
+      if (questions.length >= 3 && questions.length < 5) {
+        const learnedOrders = params.learnedChapters.map((c) => c.order)
+        const fillPool = generateDemoQuiz(params.subjectId, params.direction, learnedOrders, 8)
+        for (const demo of fillPool) {
+          if (questions.length >= 5) break
+          if (seenStems.has(demo.stem)) continue
+          questions.push(demo)
+          seenStems.add(demo.stem)
+        }
+        return { questions: questions.slice(0, 5), source }
       }
       if (questions.length < 5) throw new Error(`有效题目不足 5 道（仅解析出 ${questions.length} 道）`)
       return { questions: questions.slice(0, 5), source }
@@ -834,15 +881,21 @@ interface RawStudyTask {
 
 function buildStudyPlanPrompt(params: StudyPlanParams): string {
   const scope = params.directionLabel ? `${params.subjectLabel}（${params.directionLabel}）` : params.subjectLabel
-  const weakList = params.learnedWeakNodes.length
+  // V1.2.2：与本地引擎同源计算有效总天数 / 基础时长，避免 examDate 时 AI 与本地口径不一致
+  const totalDays = effectiveTotalDays(params)
+  const dailyMinutes = effectiveDailyMinutes(params)
+  const hasWeak = params.learnedWeakNodes.length > 0
+  const hasUnlearned = params.unlearnedChapters.length > 0
+
+  const weakList = hasWeak
     ? params.learnedWeakNodes
         .map(
           (node) =>
             `${node.name}（知识点ID：${node.id}，章节ID：${node.chapterId}，掌握度：${node.masteryScore}）`,
         )
         .join('\n')
-    : '无'
-  const unlearnedList = params.unlearnedChapters.length
+    : '无（当前无薄弱知识点）'
+  const unlearnedList = hasUnlearned
     ? params.unlearnedChapters
         .map((chapter) => `第 ${chapter.order} 章 ${chapter.title}（章节ID：${chapter.id}）`)
         .join('\n')
@@ -856,84 +909,163 @@ function buildStudyPlanPrompt(params: StudyPlanParams): string {
     )
     .join('\n')
 
+  // 列出休整日（weeklyMinutes 为 0 的星期映射到的 dayIndex），提示 AI 不要给这些天排任务
+  const restDays: number[] = []
+  for (let day = 1; day <= totalDays; day++) {
+    if (minutesForDay(day, params) === 0) restDays.push(day)
+  }
+  const exampleType = hasWeak ? 'review' : hasUnlearned ? 'new_chapter' : 'practice'
+  const tasksPerDayCap = totalDays > 10 ? '1～2' : '1～3'
+
   return [
-    `你是一位学习规划专家，请为${params.gradeLabel}学生制定${scope}的 ${params.totalDays} 天学习课表。`,
-    `每日可用 ${params.dailyMinutes} 分钟，目标程度：${params.goal}。当前进度：${params.currentChapterTitle}。`,
+    `你是一位学习规划专家，请为${params.gradeLabel}学生制定${scope}的 ${totalDays} 天学习课表${params.examDate ? `（考试倒计时，截止日 ${params.examDate}）` : ''}。`,
+    `目标程度：${params.goal}。当前进度：${params.currentChapterTitle}。${params.fastMode ? '已开启 15 分钟快刷模式：每天只安排 15 分钟的轻量任务。' : `每日基础可用 ${dailyMinutes} 分钟；若已启用按星期分配，则以各星期实际分钟数为准（0 表示当天休整，无需排任务）。`}`,
     `已学薄弱知识点（按掌握度从低到高）：\n${weakList}`,
     `尚未学习的章节（必须按顺序推进）：\n${unlearnedList}`,
     `完整大纲与可用ID：\n${chapterList}`,
-    '排课要求：前 35%～45% 的天数优先修补已学薄弱点，之后按顺序推进未学章节；每推进 1～2 章安排一次综合练习。若已无未学章节，则安排薄弱点攻坚与章节综合冲刺。',
-    '每天 1～3 条任务，每天任务 minutes 之和必须严格等于每日可用分钟数。任务需含具体中文标题与一句可执行的 description。',
+    hasWeak
+      ? ''
+      : '重要约束：当前无薄弱知识点，禁止输出 type 为 "review" 的任务，全部安排 "new_chapter" 与 "practice"。',
+    hasUnlearned
+      ? ''
+      : '重要约束：已无未学章节，禁止输出 type 为 "new_chapter" 的任务，全部安排 "review" 与 "practice"。',
+    restDays.length > 0 ? `休整日（无需排任何任务）的 dayIndex：${restDays.join('、')}。` : '',
+    `排课要求：前 35%～45% 的天数优先修补已学薄弱点，之后按顺序推进未学章节；每推进 1～2 章安排一次综合练习。若已无未学章节，则安排薄弱点攻坚与章节综合冲刺。`,
+    `每天 ${tasksPerDayCap} 条任务，每天任务 minutes 之和必须严格等于当日可用分钟数（休整日为 0 条）。每条 description 不超过 25 个字，给出一句可执行建议。`,
     'chapterId 与 knowledgeId 只能使用上述完整大纲中的ID。review 必须关联已学薄弱知识点；new_chapter 必须且只能关联未学章节；综合 practice 可以不关联 knowledgeId。',
     '严格只返回 JSON，不要输出 Markdown 或解释文字，格式如下：',
-    '{"strategyNote":"一句话说明排课策略","tasks":[{"dayIndex":1,"type":"review","title":"任务标题","chapterId":"可用章节ID","knowledgeId":"可用知识点ID","minutes":30,"description":"执行建议"}]}',
-  ].join('\n\n')
+    `{"strategyNote":"一句话说明排课策略","tasks":[{"dayIndex":1,"type":"${exampleType}","title":"任务标题","chapterId":"可用章节ID","knowledgeId":"可用知识点ID","minutes":30,"description":"执行建议"}]}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
+/**
+ * V1.2.2：全学科容错自归一化。
+ * 不再因单条任务的微小偏差（review 误标、ID 微偏、时长差 15 分钟、漏排 1 天）一刀砍死整份课表，
+ * 而是逐条降级清洗 + 每日时长平滑配平 + 缺天局部补全；仅当返回为空或彻底无法解析时才抛错回退本地引擎。
+ */
 function normalizeStudyTasks(rawTasks: unknown, params: StudyPlanParams): StudyTask[] {
   if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
     throw new Error('返回 JSON 结构异常（缺少 tasks 数组）')
   }
+  const totalDays = effectiveTotalDays(params)
   const validTypes: TaskType[] = ['review', 'new_chapter', 'practice']
   const chapters = params.allChapters
   const allKnowledge = chapters.flatMap((chapter) => chapter.knowledge)
   const unlearnedIds = new Set(params.unlearnedChapters.map((chapter) => chapter.id))
   const weakIds = new Set(params.learnedWeakNodes.map((node) => node.id))
 
-  const tasks = rawTasks.map((value, index): StudyTask => {
-    const raw = value as RawStudyTask
-    if (!Number.isInteger(raw.dayIndex) || (raw.dayIndex as number) < 1 || (raw.dayIndex as number) > params.totalDays) {
-      throw new Error(`第 ${index + 1} 条任务的 dayIndex 不合法`)
-    }
-    if (typeof raw.type !== 'string' || !validTypes.includes(raw.type as TaskType)) {
-      throw new Error(`第 ${index + 1} 条任务的 type 不合法`)
-    }
+  const tasks: StudyTask[] = []
+  for (let index = 0; index < rawTasks.length; index++) {
+    const raw = rawTasks[index] as RawStudyTask
+
+    // dayIndex 非法：跳过该条，交由缺天兜底补全，不抛错
+    const rawDay = raw.dayIndex
+    const dayIndex = typeof rawDay === 'number' && Number.isInteger(rawDay) ? rawDay : NaN
+    if (!Number.isInteger(dayIndex) || dayIndex < 1 || dayIndex > totalDays) continue
+    if (typeof raw.type !== 'string' || !validTypes.includes(raw.type as TaskType)) continue
     const title = asString(raw.title).trim()
-    const minutes = raw.minutes
-    if (!title || typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes <= 0) {
-      throw new Error(`第 ${index + 1} 条任务的标题或 minutes 不合法`)
-    }
+    const rawMinutes = typeof raw.minutes === 'number' && Number.isFinite(raw.minutes) ? Math.round(raw.minutes) : 0
+    if (!title || rawMinutes <= 0) continue
 
-    const chapterId = asString(raw.chapterId).trim() || undefined
-    const knowledgeId = asString(raw.knowledgeId).trim() || undefined
-    const chapter = chapterId ? chapters.find((item) => item.id === chapterId) : undefined
-    const knowledge = knowledgeId ? allKnowledge.find((item) => item.id === knowledgeId) : undefined
-    if ((chapterId && !chapter) || (knowledgeId && !knowledge)) {
-      throw new Error(`第 ${index + 1} 条任务使用了大纲之外的关联ID`)
+    let chapterId = asString(raw.chapterId).trim() || undefined
+    let knowledgeId = asString(raw.knowledgeId).trim() || undefined
+    let chapter = chapterId ? chapters.find((item) => item.id === chapterId) : undefined
+    let knowledge = knowledgeId ? allKnowledge.find((item) => item.id === knowledgeId) : undefined
+
+    // 名称纠偏：模型偶发把 ID 写成中文名
+    if (!chapter && chapterId) {
+      const byTitle = chapters.find((c) => c.title === chapterId)
+      if (byTitle) {
+        chapter = byTitle
+        chapterId = byTitle.id
+      }
     }
+    if (!knowledge && knowledgeId) {
+      const byName = allKnowledge.find((k) => k.name === knowledgeId)
+      if (byName) {
+        knowledge = byName
+        knowledgeId = byName.id
+      }
+    }
+    // 用 knowledge.chapterId 补齐缺失 / 不匹配的 chapter
+    if (knowledge && (!chapter || knowledge.chapterId !== chapter.id)) {
+      const kChapterId = knowledge.chapterId
+      const kChapter = chapters.find((c) => c.id === kChapterId)
+      if (kChapter) {
+        chapter = kChapter
+        chapterId = kChapter.id
+      }
+    }
+    // chapter 与 knowledge 不匹配时清空 knowledge（保留 chapter 用于 practice）
     if (chapter && knowledge && knowledge.chapterId !== chapter.id) {
-      throw new Error(`第 ${index + 1} 条任务的章节与知识点不匹配`)
+      knowledge = undefined
+      knowledgeId = undefined
     }
-    if (raw.type === 'new_chapter' && (!chapter || !unlearnedIds.has(chapter.id))) {
-      throw new Error(`第 ${index + 1} 条新课任务未关联合法的未学章节`)
+    // 仍非法的 ID 清空，降级为通用 practice
+    if (chapterId && !chapter) chapterId = undefined
+    if (knowledgeId && !knowledge) knowledgeId = undefined
+
+    let type: TaskType = raw.type as TaskType
+    // review 但 knowledge 不在薄弱点中 → 降级为 practice（保留合法章节/知识点），不抛错
+    if (type === 'review' && (!knowledge || !weakIds.has(knowledge.id))) {
+      type = 'practice'
     }
-    if (raw.type === 'review' && (!knowledge || !weakIds.has(knowledge.id))) {
-      throw new Error(`第 ${index + 1} 条复盘任务未关联合法的薄弱知识点`)
+    // new_chapter 但 chapter 不在未学章节中 → 尝试用 knowledge.chapterId 补齐，否则降级 practice，不抛错
+    if (type === 'new_chapter') {
+      if (!chapter || !unlearnedIds.has(chapter.id)) {
+        const viaKnowledge = knowledge ? chapters.find((c) => c.id === knowledge.chapterId) : undefined
+        if (viaKnowledge && unlearnedIds.has(viaKnowledge.id)) {
+          chapter = viaKnowledge
+          chapterId = viaKnowledge.id
+        } else {
+          type = 'practice'
+        }
+      }
     }
 
-    return {
+    tasks.push({
       id: genId('task'),
-      dayIndex: raw.dayIndex as number,
-      type: raw.type as TaskType,
+      dayIndex,
+      type,
       title,
       chapterId,
       chapterTitle: chapter?.title,
       knowledgeId,
       knowledgeName: knowledge?.name,
-      minutes,
+      minutes: rawMinutes,
       description: asString(raw.description).trim() || '按任务要求完成学习，并记录疑难与错因。',
       completed: false,
-    }
-  })
-
-  for (let day = 1; day <= params.totalDays; day++) {
-    const dayTasks = tasks.filter((task) => task.dayIndex === day)
-    const totalMinutes = dayTasks.reduce((sum, task) => sum + task.minutes, 0)
-    if (dayTasks.length === 0 || Math.abs(totalMinutes - params.dailyMinutes) > 10) {
-      throw new Error(`第 ${day} 天任务缺失或总时长不符合要求`)
-    }
+    })
   }
-  return tasks
+
+  if (tasks.length === 0) {
+    throw new Error('返回 JSON 中没有可解析的有效任务')
+  }
+
+  // 每日时长自动配平 + 缺天局部兜底（与本地引擎同源的 minutesForDay）
+  const fixed: StudyTask[] = []
+  for (let day = 1; day <= totalDays; day++) {
+    const target = minutesForDay(day, params)
+    let dayTasks = tasks.filter((task) => task.dayIndex === day)
+    if (target === 0) {
+      // 休整日：过滤掉 AI 误排的任务，允许 0 任务
+      continue
+    }
+    if (dayTasks.length === 0) {
+      // 仅该天漏排：本地规则补 1 条任务，不整份回退
+      dayTasks = [buildFallbackTaskForDay(day, params, target)]
+    } else {
+      const total = dayTasks.reduce((sum, task) => sum + task.minutes, 0)
+      if (total !== target) {
+        const scaled = scaleTaskMinutes(dayTasks.map((task) => task.minutes), target)
+        dayTasks = dayTasks.map((task, i) => ({ ...task, minutes: scaled[i] }))
+      }
+    }
+    fixed.push(...dayTasks)
+  }
+  return fixed
 }
 
 export interface GeneratedStudyPlan {
@@ -956,7 +1088,8 @@ export async function generateStudyPlan(
       const { text, source } = await sendTextModel(
         deepseek,
         [{ role: 'user', content: buildStudyPlanPrompt(params) }],
-        { temperature: 0.4, maxTokens: 8192, json: true },
+        // V1.2.2：与服务端代理 deepseek.maxTokens 对齐为 4096，避免 8192 被代理拦腰截断导致 JSON 断裂
+        { temperature: 0.4, maxTokens: 4096, json: true },
       )
       const parsed = parseModelJSON(text, 'DeepSeek 动态排课') as {
         strategyNote?: unknown
@@ -971,8 +1104,9 @@ export async function generateStudyPlan(
           accountId,
           subjectId: params.subjectId,
           direction: params.direction,
-          totalDays: params.totalDays,
-          dailyMinutes: params.dailyMinutes,
+          // V1.2.2：与本地引擎同源，记录 examDate 推导出的有效总天数 / 夹取后的基础时长
+          totalDays: effectiveTotalDays(params),
+          dailyMinutes: effectiveDailyMinutes(params),
           goal: params.goal,
           tasks,
           source,
@@ -1085,11 +1219,25 @@ export async function analyzeMistakeImage(
       const errorDiagnosis = restoreLatex(asString(parsed.errorDiagnosis).trim())
       const standardSolution = restoreLatex(asString(parsed.standardSolution).trim())
       const validIds = new Set(params.knowledgeOptions.map((item) => item.id))
-      const knowledgeIds = Array.isArray(parsed.knowledgeIds)
-        ? parsed.knowledgeIds
-            .map((item) => asString(item).trim())
-            .filter((id) => validIds.has(id))
+      const rawKnowledge = Array.isArray(parsed.knowledgeIds)
+        ? parsed.knowledgeIds.map((item) => asString(item).trim()).filter(Boolean)
         : []
+      // V1.2.2：先按 ID 精确匹配；模型偶发返回知识点名称时按名称精确 / 模糊包含匹配；
+      // 全部未命中时取本学科第一个知识点保底，避免单条识别结果因 ID 微偏被整组丢弃。
+      let knowledgeIds: string[] = []
+      for (const raw of rawKnowledge) {
+        const byId = params.knowledgeOptions.find((o) => o.id === raw)
+        const byName = params.knowledgeOptions.find((o) => o.name === raw)
+        const byFuzzy = params.knowledgeOptions.find(
+          (o) => raw.length >= 2 && (o.name.includes(raw) || raw.includes(o.name)),
+        )
+        const hit = byId ?? byName ?? byFuzzy
+        if (hit) knowledgeIds.push(hit.id)
+      }
+      knowledgeIds = Array.from(new Set(knowledgeIds)).filter((id) => validIds.has(id))
+      if (knowledgeIds.length === 0 && params.knowledgeOptions.length > 0) {
+        knowledgeIds = [params.knowledgeOptions[0].id]
+      }
       // errorType 为可选增强字段，模型漏填不阻塞识图主流程
       const errorType = normalizeErrorType(asString(parsed.errorType))
       if (!recognizedLatex || !errorDiagnosis || !standardSolution || knowledgeIds.length === 0) {
@@ -1237,7 +1385,7 @@ export async function summarizeLectureText(
         formulaItems?: unknown
         highFreqPoints?: unknown
       }
-      const title = asString(parsed.title).trim()
+      const rawTitle = asString(parsed.title).trim()
       const outline = normalizeStringList(parsed.outline, 8)
       const formulaItems = normalizeFormulaItems(parsed.formulaItems)
       const highFreqPoints = normalizeStringList(parsed.highFreqPoints, 8)
@@ -1245,15 +1393,25 @@ export async function summarizeLectureText(
       const chapterId = params.chapters.some((chapter) => chapter.id === chapterIdRaw)
         ? chapterIdRaw
         : params.chapterId
-      if (!title || outline.length < 3 || highFreqPoints.length === 0) {
-        throw new Error('返回 JSON 缺少标题、大纲或高频考点')
+      // V1.2.2：短课堂总结只要 outline >= 1 即放行；标题与高频考点缺失时自动补齐，
+      // 不再因 outline<3 或漏填标题/高频考点而把真实总结整组回退为演示结果。
+      if (outline.length < 1) {
+        throw new Error('返回 JSON 缺少核心知识大纲')
       }
+      const title = rawTitle || (params.source ? `${params.source} 精要总结` : '课堂精要总结')
+      const finalHighFreq =
+        highFreqPoints.length > 0
+          ? highFreqPoints
+          : outline
+              .slice(0, 3)
+              .map((line) => line.replace(/\${1,2}[^$]*\${1,2}/g, '').replace(/\s+/g, ' ').trim())
+              .filter(Boolean)
       return {
         title,
         chapterId,
         outline,
         formulaItems,
-        highFreqPoints,
+        highFreqPoints: finalHighFreq.length > 0 ? finalHighFreq : ['掌握课堂核心要点', '结合例题巩固练习'],
         sourceType: source,
       }
     } catch (err) {
@@ -1364,6 +1522,7 @@ interface RawAdaptiveQuestion {
 function normalizeAdaptiveQuestion(
   raw: RawAdaptiveQuestion,
   params: AdaptiveQuizParams,
+  index = 0,
 ): QuizQuestion | null {
   const type = raw.type === 'subjective' ? 'subjective' : raw.type === 'choice' ? 'choice' : null
   const stem = restoreLatex(asString(raw.stem).trim())
@@ -1376,9 +1535,17 @@ function normalizeAdaptiveQuestion(
 
   const modelKId = asString(raw.knowledgeId).trim()
   const modelKName = asString(raw.knowledgeName).trim()
+  // V1.2.2：兼容模型把 knowledgeId 写成名称 / 名称与 ID 微偏，依次按 ID 精确 → 名称精确 → 名称去空白相等 → 名称包含模糊匹配；
+  // 全部未命中时按题号轮询 params.targets[index % length] 保底，绝不因单题知识点对不上而把整组真题丢弃回退演示题库。
+  const normName = (value: string) => value.replace(/\s+/g, '')
   const target =
     params.targets.find((item) => item.id === modelKId) ??
-    (modelKName ? params.targets.find((item) => item.name === modelKName) : undefined)
+    (modelKName ? params.targets.find((item) => item.name === modelKName) : undefined) ??
+    (modelKName ? params.targets.find((item) => normName(item.name) === normName(modelKName)) : undefined) ??
+    (modelKId && modelKId.length >= 2
+      ? params.targets.find((item) => normName(item.name).includes(normName(modelKId)))
+      : undefined) ??
+    params.targets[index % params.targets.length]
   if (!target) return null
 
   const explanation = restoreLatex(asString(raw.explanation).trim())
@@ -1388,15 +1555,8 @@ function normalizeAdaptiveQuestion(
       ? raw.options.map((item) => restoreLatex(asString(item)).trim()).filter((item) => item.length > 0)
       : []
     if (options.length < 2) return null
-    let answerIdx = -1
-    if (typeof raw.answer === 'number' && Number.isInteger(raw.answer)) {
-      answerIdx = raw.answer
-    } else if (typeof raw.answer === 'string' && /^\d+$/.test(raw.answer.trim())) {
-      answerIdx = parseInt(raw.answer.trim(), 10)
-    } else if (typeof raw.answer === 'string' && raw.answer.trim()) {
-      const idx = options.findIndex((option) => option.trim() === raw.answer)
-      if (idx >= 0) answerIdx = idx
-    }
+    // V1.2.2：统一兼容数字 / 字母（A/B/C/D）/ 选项文本答案，避免模型返回 "answer":"B" 被误判丢弃
+    const answerIdx = parseChoiceAnswerIndex(raw.answer, options)
     if (answerIdx < 0 || answerIdx >= options.length) return null
     // 前置一致性校验：重复选项、越界答案、解析与答案冲突一律判为坏题
     if (!isChoiceQuestionConsistent(options, answerIdx, explanation)) return null
@@ -1461,16 +1621,39 @@ export async function generateAdaptiveQuiz(
         : (parsed as { questions?: unknown })?.questions
       const arr: unknown[] = Array.isArray(arrRaw) ? arrRaw : []
       const questions: QuizQuestion[] = []
-      for (const item of arr) {
-        const question = normalizeAdaptiveQuestion(item as RawAdaptiveQuestion, params)
-        if (question) questions.push(question)
+      const seenStems = new Set<string>()
+      let choiceCount = 0
+      let subjectiveCount = 0
+      arr.forEach((item, idx) => {
+        const question = normalizeAdaptiveQuestion(item as RawAdaptiveQuestion, params, idx)
+        if (!question || seenStems.has(question.stem)) return
+        questions.push(question)
+        seenStems.add(question.stem)
+        if (question.type === 'choice') choiceCount += 1
+        else subjectiveCount += 1
+      })
+      // V1.2.2：AI 已生成 >=1 道有效题时，保留全部合法真题，仅用本地示范题补齐所缺题型题量，不整组回退演示题库
+      if (questions.length >= 1 && (choiceCount < quota.choice || subjectiveCount < quota.subjective)) {
+        const pool = generateModule5DemoQuiz({
+          subjectId: params.subjectId,
+          direction: params.direction,
+          difficulty: params.difficulty,
+          typePreset: params.typePreset,
+          targets: params.targets,
+        })
+        for (const demo of pool) {
+          if (choiceCount >= quota.choice && subjectiveCount >= quota.subjective) break
+          if (seenStems.has(demo.stem)) continue
+          if (demo.type === 'choice' && choiceCount >= quota.choice) continue
+          if (demo.type === 'subjective' && subjectiveCount >= quota.subjective) continue
+          questions.push(demo)
+          seenStems.add(demo.stem)
+          if (demo.type === 'choice') choiceCount += 1
+          else subjectiveCount += 1
+        }
       }
-      const choiceCount = questions.filter((item) => item.type === 'choice').length
-      const subjectiveCount = questions.filter((item) => item.type === 'subjective').length
       if (choiceCount < quota.choice || subjectiveCount < quota.subjective) {
-        throw new Error(
-          `有效题目数量不足（选择 ${choiceCount} 道 / 主观 ${subjectiveCount} 道）`,
-        )
+        throw new Error(`有效题目数量不足（选择 ${choiceCount} 道 / 主观 ${subjectiveCount} 道）`)
       }
       const ordered = [
         ...questions.filter((item) => item.type === 'choice').slice(0, quota.choice),

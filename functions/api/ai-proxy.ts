@@ -51,7 +51,8 @@ const PROVIDERS: Record<'deepseek' | 'qwen', ProviderConfig> = {
     label: 'DeepSeek',
     models: ['deepseek-chat', 'deepseek-reasoner'],
     defaultModel: 'deepseek-chat',
-    maxTokens: 2048,
+    // V1.2.2：排课 / 考考我 / 课堂总结长文本需更大输出，统一抬到 4096 防止 2048 处截断
+    maxTokens: 4096,
     maxBodyBytes: 512 * 1024,
     visitorLimit: 8,
     globalLimit: 150,

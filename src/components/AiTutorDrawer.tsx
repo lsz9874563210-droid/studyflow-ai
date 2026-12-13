@@ -71,7 +71,11 @@ export function AiTutorDrawer({
   const maxed = round >= MAX_ROUNDS
   const personalChannel = isModelConfigured(deepseekConfig)
   const publicChannel =
-    !forceDemo && !personalChannel && quota.channels.deepseek && quota.quota.deepseek.remaining > 0
+    !forceDemo &&
+    !personalChannel &&
+    quota.channels.deepseek &&
+    // V1.2.2：通行码解锁后即使剩余次数为 0 也走公共通道，由服务端 bypass 放行
+    (quota.passcodeUnlocked || quota.quota.deepseek.remaining > 0)
 
   async function handleSend(overrideText?: string) {
     if (loading || maxed) return
@@ -267,7 +271,9 @@ export function AiTutorDrawer({
             {offlineMode
               ? '离线分层引导 · 0 额度消耗'
               : publicChannel
-                ? `公共免费通道 · 今日余 ${quota.quota.deepseek.remaining} 次（本次发问消耗 1 次）`
+                ? quota.passcodeUnlocked
+                  ? '通行码已解锁 · 无限次对话（不消耗公共额度）'
+                  : `公共免费通道 · 今日余 ${quota.quota.deepseek.remaining} 次（本次发问消耗 1 次）`
                 : personalChannel
                   ? '个人 AI 服务通道 · 不受公共额度限制'
                   : '本地分层引导兜底 · 0 额度消耗'}

@@ -285,6 +285,8 @@ export interface AiRunSource {
   detail: string
   remaining: number
   limit: number
+  /** 是否已通过路演通行码解锁（公共通道无限次、不扣额度），供顶栏 / 提示统一展示 */
+  passcodeUnlocked: boolean
   /** 文本 / 视觉各自的实际通道，便于设置页分行说明 */
   textMode: AiRunMode
   visionMode: AiRunMode
@@ -334,6 +336,7 @@ export function useAiRunSource(aiConfig: AIConfig): AiRunSource {
           : '文本请求直连你的 DeepSeek Key；视觉请求按设置决定是否实时识图。',
       remaining: quota.quota.deepseek.remaining,
       limit: quota.quota.deepseek.limit,
+      passcodeUnlocked: false,
       textMode,
       visionMode,
     }
@@ -343,13 +346,14 @@ export function useAiRunSource(aiConfig: AIConfig): AiRunSource {
     return {
       mode: 'public',
       label: quota.passcodeUnlocked
-        ? '公共免费真 AI（通行码已解锁）'
+        ? '通行码已解锁 · 无限次使用'
         : `公共免费真 AI（今日余 ${quota.quota.deepseek.remaining} 次）`,
       detail: quota.passcodeUnlocked
-        ? '已通过路演通行码解锁，公共体验通道不限次调用，且不占用普通访客额度。'
+        ? '已通过路演通行码解锁，接下来的所有 AI 功能均无限次使用，不消耗公共免费额度。'
         : `未填写个人 Key，当前使用服务端公共体验通道，每日文本 ${quota.quota.deepseek.limit} 次、识图 ${quota.quota.qwen.limit} 次。`,
       remaining: quota.quota.deepseek.remaining,
       limit: quota.quota.deepseek.limit,
+      passcodeUnlocked: quota.passcodeUnlocked,
       textMode,
       visionMode,
     }
@@ -364,6 +368,7 @@ export function useAiRunSource(aiConfig: AIConfig): AiRunSource {
         : '尚未填写个人 API Key，且公共体验额度不可用，当前展示内置演示内容。',
     remaining: 0,
     limit: quota.quota.deepseek.limit,
+    passcodeUnlocked: false,
     textMode,
     visionMode,
   }

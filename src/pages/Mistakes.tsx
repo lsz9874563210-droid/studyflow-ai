@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { genId } from '@/data/defaults'
-import { isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
+import { getPublicQuotaSnapshot, isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
 import { getDemoLectureText } from '@/data/module4Demo'
 import { compressImageFile, createDemoMistakeImage } from '@/lib/imageUtils'
 import { getMediaImage } from '@/lib/mediaDb'
@@ -458,7 +458,9 @@ export function Mistakes() {
         result.sourceType === 'deepseek'
           ? 'AI 已提炼完成，并保存到历史记录。'
           : result.sourceType === 'public'
-            ? '公共免费真 AI 已提炼完成（本次消耗 1 次免费体验额度），并保存到历史记录。'
+            ? getPublicQuotaSnapshot().passcodeUnlocked
+              ? '公共免费真 AI 已提炼完成（通行码已解锁 · 不消耗公共额度），并保存到历史记录。'
+              : '公共免费真 AI 已提炼完成（本次消耗 1 次免费体验额度），并保存到历史记录。'
             : '已生成智能演示总结，并保存到历史记录。',
       )
     } catch (err) {

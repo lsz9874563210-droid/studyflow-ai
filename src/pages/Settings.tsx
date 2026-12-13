@@ -358,7 +358,7 @@ function SettingsPanel() {
 
   // 视觉通道状态提示：个人 Key 强制演示 / 公共体验兜底 / 纯本地演示 三种情形
   const hasPersonalQwen = isModelConfigured(ai.qwenVision) && qwKey.trim() !== ''
-  const visionPublicReady = quota.channels.qwen && quota.quota.qwen.remaining > 0
+  const visionPublicReady = quota.channels.qwen && (quota.passcodeUnlocked || quota.quota.qwen.remaining > 0)
   const visionBanner = qwDemo
     ? hasPersonalQwen
       ? {
@@ -369,10 +369,14 @@ function SettingsPanel() {
         }
       : visionPublicReady
         ? {
-            tone: 'info' as const,
+            tone: quota.passcodeUnlocked ? ('success' as const) : ('info' as const),
             icon: 'sparkles' as const,
-            title: '未填个人 Key，将使用公共免费真 AI 识图',
-            desc: `公共体验通道当前可用，今日剩余识图 ${quota.quota.qwen.remaining} 次；额度用完后会自动降级为本地演示，也可在此填入个人 Qwen-VL Key 无限畅用。`,
+            title: quota.passcodeUnlocked
+              ? '通行码已解锁 · 文本与识图无限次使用'
+              : '未填个人 Key，将使用公共免费真 AI 识图',
+            desc: quota.passcodeUnlocked
+              ? '通行码已解锁，文本与识图均无限次使用，不消耗公共额度。'
+              : `公共体验通道当前可用，今日剩余识图 ${quota.quota.qwen.remaining} 次；额度用完后会自动降级为本地演示，也可在此填入个人 Qwen-VL Key 无限畅用。`,
           }
         : {
             tone: 'warning' as const,

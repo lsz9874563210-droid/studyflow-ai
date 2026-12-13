@@ -25,6 +25,15 @@ export function QuotaCostHint({
   }, [quota.status])
 
   if (isModelConfigured(config)) return null
+  // V1.2.2：通行码解锁后扣前提示改为无限次 / 不消耗公共额度，且不依赖额度加载状态
+  if (quota.passcodeUnlocked) {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-accent">
+        <Sparkles size={12} />
+        通行码已解锁 · 无限次使用（不消耗公共额度）
+      </span>
+    )
+  }
   if (quota.status !== 'available' || !quota.channels[provider]) return null
   const remaining = quota.quota[provider].remaining
   return (
@@ -44,6 +53,8 @@ export function QuotaExhaustedBanner({
 }) {
   const quota = usePublicQuota()
   if (isModelConfigured(config)) return null
+  // V1.2.2：通行码解锁后公共额度永不耗尽，不再显示耗尽横幅
+  if (quota.passcodeUnlocked) return null
   const exhausted =
     quota.status === 'available' &&
     quota.channels[provider] &&

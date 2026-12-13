@@ -24,7 +24,9 @@ function AiSourceBadge() {
     source.mode === 'personal'
       ? 'bg-success-soft text-success'
       : source.mode === 'public'
-        ? 'bg-info-soft text-info'
+        ? source.passcodeUnlocked
+          ? 'bg-accent-soft text-accent'
+          : 'bg-info-soft text-info'
         : 'bg-surface-2 text-text-muted'
 
   return (
@@ -37,7 +39,13 @@ function AiSourceBadge() {
       {source.mode === 'personal' ? <Zap size={13} /> : <Sparkles size={13} />}
       <span className="hidden whitespace-nowrap md:inline">{source.label}</span>
       <span className="whitespace-nowrap md:hidden">
-        {source.mode === 'personal' ? '个人' : source.mode === 'public' ? `余 ${source.remaining} 次` : '演示'}
+        {source.mode === 'personal'
+          ? '个人'
+          : source.mode === 'public'
+            ? source.passcodeUnlocked
+              ? '无限次'
+              : `余 ${source.remaining} 次`
+            : '演示'}
       </span>
     </button>
   )

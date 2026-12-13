@@ -16,6 +16,7 @@ import {
   getDemoMastery,
   getDemoStudyPlan,
 } from '@/data/demo'
+import { getPublicQuotaSnapshot } from '@/lib/publicQuota'
 import {
   loadAccountStore,
   loadDiagnosticDrafts,
@@ -936,7 +937,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : result.source === 'demo'
               ? '本次使用演示题库出题，完成练习后掌握度会立即联动。'
               : result.source === 'public'
-                ? '本组题目已生成（本次消耗 1 次公共免费体验额度），选择题即时核对，主观题导出手写图后逐行批改。'
+                ? getPublicQuotaSnapshot().passcodeUnlocked
+                  ? '本组题目已生成（通行码已解锁 · 不消耗公共额度），选择题即时核对，主观题导出手写图后逐行批改。'
+                  : '本组题目已生成（本次消耗 1 次公共免费体验额度），选择题即时核对，主观题导出手写图后逐行批改。'
                 : '本组题目已生成，选择题即时核对，主观题导出手写图后逐行批改。'
         const draft: ActiveQuizDraft = {
           accountId: account.id,

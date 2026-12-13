@@ -109,6 +109,43 @@
 - 安全复查：网络请求仍仅在 `aiClient.ts`，无硬编码 API Key、无 PDF 解析依赖、无直角引号。
 - 本阶段未新增任何第三方 npm 包或外部素材。
 
+### 2026-12-13 · 第 4 阶段：错题试卷分析（Qwen-VL / Mock + IndexedDB）+ 课堂总结与公式速查卡（DeepSeek）
+
+**阶段目标**
+- 完成 1 项前置微修：新课打卡时同步推进“当前进度”章节显示。
+- 首次启用 `idb` 落地 IndexedDB 图片存储，配合 Canvas 压缩，避免大图撑爆 LocalStorage。
+- 打通错题图片分析闭环：上传 / 示例图 → Qwen-VL 实时识图（未配置 Key 走分学科高保真 Mock）→ 错因诊断与标准解析 → 收录错题本并扣减掌握度 → 复盘状态切换与掌握度回升。
+- 打通课堂文本总结闭环：`.srt` / `.txt` / `.md` 清洗 → DeepSeek 提炼（未配置 Key 走本地演示）→ 知识大纲、公式速查卡与高频考点 → 历史归档与删除。
+
+**完成内容**
+1. `AppContext.tsx` 的 `toggleStudyTask`：`new_chapter` 任务完成时比较章节 `order`，若比当前进度更靠后则同步更新 `progressByKey[key].currentChapterId`，首页“当前进度”与已学知识点数保持一致。
+2. 新增 `src/lib/mediaDb.ts`：IndexedDB 数据库 `studyflow_media_v1` / 对象仓库 `images`，按 `{ id, accountId, dataUrl, createdAt }` 存储错题原图，提供 `saveMediaImage / getMediaImage / deleteMediaImage / deleteAccountMedia`；不支持 IndexedDB 时降级为内存 Map。
+3. 新增 `src/lib/imageUtils.ts`：`compressImageFile` 等比缩放（默认最长边 1280）+ JPEG 0.82 压缩；`createDemoMistakeImage` 用离屏 Canvas 实时绘制高数 / 金融 / 四六级 / 雅思的示例错题图，评委无需准备试卷即可体验完整闭环。
+4. 新增 `src/lib/subtitle.ts`：清洗字幕序号、`00:00:12,000 --> 00:00:18,000` 时间轴与 HTML 标签，合并连续重复行，超过 12000 字温和截断；仅接受 `.srt / .txt / .md` 纯文本。
+5. 新增 `src/data/module4Demo.ts`：按学科与英语子方向定制的错题分析演示（真实 LaTeX + 运行时解析的大纲知识点 id）、课堂总结演示（大纲 / 公式卡 / 高频考点）与示例课堂文本。
+6. 数据契约扩充：`MistakeRecord` 增加 `direction / imageKey / userNote / penaltyApplied / masteredBonusApplied`；`LectureNote` 增加 `direction / title / chapterTitle / formulaItems / sourceType`；`AccountStudyData` 增加 `mistakes / lectureNotes`，并在 `loadStudyStore` 中为旧数据补空数组。
+7. `AppContext.tsx` 新增 `getMistakes / addMistakeRecord / updateMistakeStatus / deleteMistakeRecord / getLectureNotes / addLectureNote / deleteLectureNote`：
+   - 收录错题：图片写 IndexedDB，元数据写 LocalStorage；每个关联知识点扣 8 分（最低 15 分），低于 60 分标记薄弱，未初始化画像时先从大纲（游客用示例画像）初始化；
+   - 状态切至“已掌握”：每个关联知识点回升 6 分（封顶 95），记录 `masteredBonusApplied`；切回时按记录对称回退，杜绝刷分；
+   - 删除错题时同步清理 IndexedDB 图片；删除账号时清理该账号全部图片。
+8. `src/services/aiClient.ts` 新增 `analyzeMistakeImage` 与 `summarizeLectureText`：全部网络请求仍收口于此；严格 JSON 提取与字段 / 知识点 / 章节合法性校验，未配置、开启演示模式或请求失败时自动降级 `module4Demo` 并标注来源。
+9. 重写 `src/pages/Mistakes.tsx` 为双 Tab 工作区：Tab 1 支持选择 / 拖拽 / 拍照上传、示例错题图、AI 识别、知识点微调、收录扣分、状态筛选、三段复盘状态、缩略图大图预览与删除；Tab 2 支持字幕文件 / 粘贴文本 / 示例课堂文本、章节选择、提炼、公式卡一键复制、历史记录回看与删除。
+10. 界面明确区分“视觉演示模式 Mock Demo”与“Qwen-VL 实时识图”、“DeepSeek 实时提炼”与“智能演示总结”。
+
+**解决的关键问题**
+- 大图撑爆 LocalStorage：错题图片只存 IndexedDB，LocalStorage 仅保留轻量 `imageKey` 与结构化文字。
+- 掌握度反复刷分：错题收录记录固定扣分，已掌握状态记录 `masteredBonusApplied`，取消时对称回退。
+- 旧账号数据无 `mistakes / lectureNotes` 字段：读取时统一补空数组，升级不崩溃。
+- 模型返回公式被 `$` 包裹导致重复渲染：结构化公式卡在校验阶段剥离首尾 `$` / `$$`。
+- 游客尚未摸底时收录错题会把示例画像覆盖成低分：游客且无持久化画像时以示例掌握度为基数扣分。
+
+**自检结果**
+- `npm run build`：TypeScript 与 Vite 生产构建零错误，仅保留 KaTeX 相关 chunk 体积提示。
+- `npm run lint`：0 error；2 条 warning 与第 3 阶段一致（既有 `Settings.tsx` 状态同步提示与 `AppContext.tsx` Fast Refresh 提示），本阶段新增代码零 warning。
+- 浏览器实测：高等数学 → 加载示例错题图 → AI 识别（视觉演示模式）→ 收入错题本，列表出现“共 1 道，待复盘 1 道”与 LaTeX 题干；课堂总结 Tab 填入示例文本 → 提炼出 5 条大纲、4 张 KaTeX 公式卡、3 个高频考点，历史记录由 0 条增至 1 条；两个流程页面均无红色报错。
+- 安全复查：`fetch(` 全仓仅命中 `src/services/aiClient.ts` 的统一 `safeFetch`；无硬编码 API Key、无 `pdfjs-dist`、无直角引号。
+- 本阶段未新增任何第三方 npm 包或外部素材（`idb` 为第 2 阶段已迁移的运行时依赖，本阶段正式启用）。
+
 ---
 
 ## 二、第三方开源依赖清单
@@ -122,7 +159,7 @@
 | react-router-dom | 7.18.7 | 客户端路由与导航 | MIT |
 | lucide-react | 1.91.0 | 极简图标库 | ISC |
 | katex | 0.19.1 | 数学公式渲染（行内 / 块级 LaTeX） | MIT |
-| idb | 8.0.4 | IndexedDB 轻量封装（运行时依赖，后续阶段存放图片等大对象） | ISC |
+| idb | 8.0.4 | IndexedDB 轻量封装（错题原图等大对象存储，本阶段正式启用） | ISC |
 | tailwindcss | 4.3.5 | 原子化 CSS 框架 | MIT |
 | @tailwindcss/vite | 4.3.5 | Tailwind v4 的 Vite 插件 | MIT |
 | @types/katex | 0.16.8 | KaTeX 类型声明 | MIT |
@@ -145,7 +182,7 @@
    - 文本推理：DeepSeek（用户自带 API Key）。
    - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key；本阶段暂跳过充值，未填 Key 时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
    - 所有 API Key 仅在用户本机浏览器以轻量加密方式保存，**严禁硬编码进源码或提交 Git**，本项目源码不含任何真实密钥。
-5. **本地数据**：零后端，账号档案与配置存于浏览器 LocalStorage，图片等大对象后续阶段存于 IndexedDB（`idb`）。
+5. **本地数据**：零后端，账号档案与配置存于浏览器 LocalStorage，错题原图等大对象存于 IndexedDB（`idb`），不随源码或 Git 提交。
 
 ---
 
@@ -154,7 +191,7 @@
 - [x] 模块 1：极简应用骨架与模型配置
 - [x] 模块 2：三大学科选择 + 本/研调研 + 已学进度点选与定向摸底
 - [x] 模块 3：动态排课与学习概览
-- [ ] 模块 4：错题试卷分析与课堂总结
+- [x] 模块 4：错题试卷分析与课堂总结
 - [ ] 模块 5：出题考考我与平板触屏笔手写批改
 - [ ] 模块 6：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
 

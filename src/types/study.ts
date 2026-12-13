@@ -266,8 +266,12 @@ export interface MistakeRecord {
   id: string
   accountId: string
   subjectId: SubjectId
-  /** 原图 / 手写图 DataURL */
-  imageDataUrl: string
+  /** 英语学科的子方向 */
+  direction?: EnglishDirection
+  /** 原图 / 手写图 DataURL（仅旧数据兼容，新数据只存 imageKey） */
+  imageDataUrl?: string
+  /** IndexedDB 图像键（大图不入 LocalStorage） */
+  imageKey?: string
   /** 识别出的 LaTeX 题干 */
   recognizedLatex: string
   /** 错因诊断 */
@@ -279,15 +283,35 @@ export interface MistakeRecord {
   /** 是否来自视觉演示模式 */
   isDemo: boolean
   reviewStatus: MistakeReviewStatus
+  /** 用户补充的卡壳点 / 自述错因 */
+  userNote?: string
+  /** 收录时对每个关联知识点实际扣减的分数 */
+  penaltyApplied?: number
+  /** 标记已掌握时对每个关联知识点回升的分数 */
+  masteredBonusApplied?: number
   createdAt: string
 }
 
 /* ===================== 课堂笔记 ===================== */
 
+/** 结构化公式速查卡片 */
+export interface FormulaItem {
+  /** 公式 / 结构名称 */
+  name: string
+  /** LaTeX 源码 */
+  latex: string
+  /** 适用条件或使用提示 */
+  note: string
+}
+
 export interface LectureNote {
   id: string
   accountId: string
   subjectId: SubjectId
+  /** 英语学科的子方向 */
+  direction?: EnglishDirection
+  /** 课堂总结标题 */
+  title?: string
   /** 来源：字幕 / 讲义 / 音频文本 */
   source: string
   /** 原始文本 */
@@ -296,10 +320,16 @@ export interface LectureNote {
   outline: string[]
   /** 重要公式速查卡片（LaTeX 数组） */
   formulaCards: string[]
+  /** 结构化公式速查卡片 */
+  formulaItems?: FormulaItem[]
   /** 高频考点 */
   highFreqPoints: string[]
   /** 关联学科章节 id */
   chapterId?: string
+  /** 关联章节名称 */
+  chapterTitle?: string
+  /** 总结来源：DeepSeek 实时提炼 / 本地演示 */
+  sourceType?: 'deepseek' | 'demo'
   createdAt: string
 }
 
@@ -316,10 +346,21 @@ export interface AccountStudyData {
   /** 每个学科 / 英语子方向的最新课表 */
   plansByKey: Record<string, StudyPlan>
   diagnostics: DiagnosticResult[]
+  /** 错题本（图片存 IndexedDB，此处只存元数据） */
+  mistakes: MistakeRecord[]
+  /** 课堂总结与公式速查卡 */
+  lectureNotes: LectureNote[]
 }
 
 export function createEmptyAccountStudyData(): AccountStudyData {
-  return { progressByKey: {}, knowledgeByKey: {}, plansByKey: {}, diagnostics: [] }
+  return {
+    progressByKey: {},
+    knowledgeByKey: {},
+    plansByKey: {},
+    diagnostics: [],
+    mistakes: [],
+    lectureNotes: [],
+  }
 }
 
 /* ===================== 本地账号存储 ===================== */

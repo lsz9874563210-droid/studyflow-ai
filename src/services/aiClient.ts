@@ -11,14 +11,18 @@
 import { decryptApiKey } from '@/lib/crypto'
 import { genId, isModelConfigured } from '@/data/defaults'
 import { generateDemoQuiz } from '@/data/diagnosticDemo'
+import { getDemoLectureSummary, getDemoMistakeAnalysis } from '@/data/module4Demo'
 import type { DiagnosticQuizParams } from '@/lib/diagnostic'
 import { buildLocalStudyPlan } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
 import type {
   DiagnosticQuestion,
+  EnglishDirection,
+  FormulaItem,
   ModelConfig,
   StudyPlan,
   StudyTask,
+  SubjectId,
   TaskType,
 } from '@/types/study'
 
@@ -555,4 +559,258 @@ export async function generateStudyPlan(
     }
   }
   return buildLocalStudyPlan(params, accountId)
+}
+
+/* ===================== 模块 4：错题试卷视觉分析（Qwen-VL 实时 + 演示兜底） ===================== */
+
+export interface MistakeKnowledgeOption {
+  id: string
+  name: string
+  chapterTitle: string
+}
+
+export interface MistakeAnalysisParams {
+  /** 压缩后的图片 DataURL */
+  imageDataUrl: string
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  gradeLabel: string
+  /** 当前学科可用的真实知识点，供模型直接匹配 */
+  knowledgeOptions: MistakeKnowledgeOption[]
+  userNote?: string
+}
+
+export interface MistakeAnalysisResult {
+  recognizedLatex: string
+  errorDiagnosis: string
+  standardSolution: string
+  knowledgeIds: string[]
+  /** true 表示来自本地视觉演示模式 */
+  isDemo: boolean
+}
+
+function buildMistakePrompt(params: MistakeAnalysisParams): string {
+  const scope = params.directionLabel ? `${params.subjectLabel}（${params.directionLabel}）` : params.subjectLabel
+  const knowledgeList = params.knowledgeOptions
+    .map((item, index) => `${index + 1}. ${item.name}（章节：${item.chapterTitle}，知识点ID：${item.id}）`)
+    .join('\n')
+  return [
+    `你是一位严谨的${scope}阅卷老师，正在分析${params.gradeLabel}学生上传的错题 / 试卷图片。`,
+    params.userNote ? `学生补充的卡壳点：${params.userNote}` : '',
+    '请先识别图片中的题目（手写或印刷均可），再给出错因诊断与标准解析。',
+    '以下为本学科可用知识点清单，knowledgeIds 必须严格从中选择，不得编造：',
+    knowledgeList,
+    '要求：',
+    '1. recognizedLatex：识别出的题干，公式使用 $...$ 或 $$...$$ 包裹的 LaTeX；',
+    '2. errorDiagnosis：逐条列出具体错因（分点，结合学生作答步骤）；',
+    '3. standardSolution：标准解析与关键步骤，公式使用 LaTeX；',
+    '4. knowledgeIds：关联知识点ID数组（1～3 个，只能来自上方清单）。',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\\\int 应写为 \\\\\\\\int）。',
+    '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
+    '{"recognizedLatex":"题干","errorDiagnosis":"错因","standardSolution":"标准解析","knowledgeIds":["知识点ID"]}',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * 错题试卷视觉分析。
+ * - Qwen-VL 已配置且未强制演示 → 实时识图；
+ * - 未配置 Key、开启视觉演示模式或请求 / 解析失败 → 按学科定制的高保真本地 Mock。
+ */
+export async function analyzeMistakeImage(
+  params: MistakeAnalysisParams,
+  qwenConfig: ModelConfig,
+  forceDemo = false,
+): Promise<MistakeAnalysisResult> {
+  if (!forceDemo && isModelConfigured(qwenConfig)) {
+    try {
+      const raw = await callQwenVision(qwenConfig, params.imageDataUrl, buildMistakePrompt(params))
+      const parsed = extractJSON(raw) as {
+        recognizedLatex?: unknown
+        errorDiagnosis?: unknown
+        standardSolution?: unknown
+        knowledgeIds?: unknown
+      }
+      const recognizedLatex = asString(parsed.recognizedLatex).trim()
+      const errorDiagnosis = asString(parsed.errorDiagnosis).trim()
+      const standardSolution = asString(parsed.standardSolution).trim()
+      const validIds = new Set(params.knowledgeOptions.map((item) => item.id))
+      const knowledgeIds = Array.isArray(parsed.knowledgeIds)
+        ? parsed.knowledgeIds
+            .map((item) => asString(item).trim())
+            .filter((id) => validIds.has(id))
+        : []
+      if (!recognizedLatex || !errorDiagnosis || !standardSolution || knowledgeIds.length === 0) {
+        throw new Error('返回 JSON 缺少必要字段，或知识点 ID 不在本学科大纲范围内')
+      }
+      return {
+        recognizedLatex,
+        errorDiagnosis,
+        standardSolution,
+        knowledgeIds: Array.from(new Set(knowledgeIds)).slice(0, 3),
+        isDemo: false,
+      }
+    } catch (err) {
+      console.warn('[analyzeMistakeImage] Qwen-VL 识别失败，降级为视觉演示模式：', err)
+    }
+  }
+
+  const demo = getDemoMistakeAnalysis(params.subjectId, params.direction, params.userNote)
+  const validIds = new Set(params.knowledgeOptions.map((item) => item.id))
+  const matchedIds = demo.knowledgeIds.filter((id) => validIds.has(id))
+  return {
+    recognizedLatex: demo.recognizedLatex,
+    errorDiagnosis: demo.errorDiagnosis,
+    standardSolution: demo.standardSolution,
+    knowledgeIds: matchedIds.length > 0 ? matchedIds : params.knowledgeOptions.slice(0, 2).map((item) => item.id),
+    isDemo: true,
+  }
+}
+
+/* ===================== 模块 4：课堂内容与公式总结（DeepSeek 实时 + 演示兜底） ===================== */
+
+export interface LectureChapterOption {
+  id: string
+  order: number
+  title: string
+}
+
+export interface LectureSummaryParams {
+  /** 清洗后的课堂文本 */
+  text: string
+  /** 来源说明（文件名或“粘贴网课笔记”） */
+  source: string
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  gradeLabel: string
+  chapters: LectureChapterOption[]
+  /** 用户指定的关联章节（留空表示由 AI 自动匹配） */
+  chapterId?: string
+}
+
+export interface LectureSummaryResult {
+  title: string
+  chapterId?: string
+  outline: string[]
+  formulaItems: FormulaItem[]
+  highFreqPoints: string[]
+  sourceType: 'deepseek' | 'demo'
+}
+
+function buildLecturePrompt(params: LectureSummaryParams): string {
+  const scope = params.directionLabel ? `${params.subjectLabel}（${params.directionLabel}）` : params.subjectLabel
+  const chapterList = params.chapters
+    .map((chapter) => `第 ${chapter.order} 章 ${chapter.title}（章节ID：${chapter.id}）`)
+    .join('\n')
+  return [
+    `你是一位擅长课堂内容提炼的${scope}老师，正在为${params.gradeLabel}学生整理课堂笔记。`,
+    `课堂文本来源：${params.source}${params.chapterId ? `；用户指定关联章节ID：${params.chapterId}` : '；章节由你自动匹配'}`,
+    `本学科章节清单（chapterId 只能从中选择）：\n${chapterList}`,
+    '以下是课堂文本：',
+    params.text,
+    '请提炼出：',
+    '1. title：一句简洁的课堂总结标题；',
+    '2. chapterId：最相关的章节ID；',
+    '3. outline：核心知识大纲，5～8 条有序要点；',
+    '4. formulaItems：重要公式 / 核心结构速查卡片数组，每项含 name（名称）、latex（LaTeX 源码，不带 $ 包裹）、note（适用条件或使用提示）；英语学科请给出核心句型 / 写作模板 / 语法结构卡片；',
+    '5. highFreqPoints：高频考点 / 易错点标签，3～6 条。',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\\\int 应写为 \\\\\\\\int）。',
+    '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
+    '{"title":"标题","chapterId":"章节ID","outline":["要点"],"formulaItems":[{"name":"名称","latex":"\\\\int f(x)\\\\,dx","note":"提示"}],"highFreqPoints":["考点"]}',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function normalizeFormulaItems(raw: unknown): FormulaItem[] {
+  if (!Array.isArray(raw)) return []
+  const items: FormulaItem[] = []
+  for (const value of raw) {
+    const item = value as { name?: unknown; latex?: unknown; note?: unknown }
+    const name = asString(item.name).trim()
+    const latex = asString(item.latex)
+      .trim()
+      .replace(/^\${1,2}/, '')
+      .replace(/\${1,2}$/, '')
+      .trim()
+    if (!name || !latex) continue
+    items.push({
+      name,
+      latex,
+      note: asString(item.note).trim() || '结合课堂例题理解该公式的适用条件。',
+    })
+    if (items.length >= 8) break
+  }
+  return items
+}
+
+function normalizeStringList(raw: unknown, limit: number): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((item) => asString(item).trim())
+    .filter((item) => item.length > 0)
+    .slice(0, limit)
+}
+
+/**
+ * 课堂内容与公式总结。
+ * - DeepSeek 已配置且启用 → 实时提炼；
+ * - 未配置、请求失败或返回结构不合规 → 按学科定制的本地总结演示。
+ */
+export async function summarizeLectureText(
+  params: LectureSummaryParams,
+  deepseekConfig: ModelConfig,
+): Promise<LectureSummaryResult> {
+  if (isModelConfigured(deepseekConfig)) {
+    try {
+      const raw = await chatDeepSeek(
+        deepseekConfig,
+        [{ role: 'user', content: buildLecturePrompt(params) }],
+        { temperature: 0.4, maxTokens: 4096 },
+      )
+      const parsed = extractJSON(raw) as {
+        title?: unknown
+        chapterId?: unknown
+        outline?: unknown
+        formulaItems?: unknown
+        highFreqPoints?: unknown
+      }
+      const title = asString(parsed.title).trim()
+      const outline = normalizeStringList(parsed.outline, 8)
+      const formulaItems = normalizeFormulaItems(parsed.formulaItems)
+      const highFreqPoints = normalizeStringList(parsed.highFreqPoints, 8)
+      const chapterIdRaw = asString(parsed.chapterId).trim()
+      const chapterId = params.chapters.some((chapter) => chapter.id === chapterIdRaw)
+        ? chapterIdRaw
+        : params.chapterId
+      if (!title || outline.length < 3 || highFreqPoints.length === 0) {
+        throw new Error('返回 JSON 缺少标题、大纲或高频考点')
+      }
+      return {
+        title,
+        chapterId,
+        outline,
+        formulaItems,
+        highFreqPoints,
+        sourceType: 'deepseek',
+      }
+    } catch (err) {
+      console.warn('[summarizeLectureText] DeepSeek 总结失败，降级为本地演示结果：', err)
+    }
+  }
+
+  const demo = getDemoLectureSummary(params.subjectId, params.direction)
+  return {
+    title: demo.title,
+    chapterId: demo.chapterId ?? params.chapterId,
+    outline: demo.outline,
+    formulaItems: demo.formulaItems,
+    highFreqPoints: demo.highFreqPoints,
+    sourceType: 'demo',
+  }
 }

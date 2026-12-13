@@ -1,36 +1,1120 @@
-import { FileImage, Wand2 } from 'lucide-react'
-import { ComingSoon } from '@/components/ComingSoon'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  Copy,
+  FileImage,
+  FileText,
+  ImagePlus,
+  Loader2,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react'
+import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
+import { genId, isModelConfigured } from '@/data/defaults'
+import { getDemoLectureText } from '@/data/module4Demo'
+import { compressImageFile, createDemoMistakeImage } from '@/lib/imageUtils'
+import { getMediaImage } from '@/lib/mediaDb'
+import { cleanSubtitle, MAX_LECTURE_CHARS, readSubtitleFile } from '@/lib/subtitle'
+import { analyzeMistakeImage, summarizeLectureText } from '@/services/aiClient'
+import type { LectureSummaryResult } from '@/services/aiClient'
 import { MathText } from '@/components/Math'
+import { useApp } from '@/store/AppContext'
+import {
+  ENGLISH_DIRECTION_LABELS,
+  GRADE_LABELS,
+  SUBJECT_LABELS,
+} from '@/types/study'
+import type {
+  EnglishDirection,
+  LectureNote,
+  MistakeRecord,
+  MistakeReviewStatus,
+  SubjectId,
+} from '@/types/study'
+
+const STATUS_LABEL: Record<MistakeReviewStatus, string> = {
+  pending: '待复盘',
+  reviewing: '复盘中',
+  mastered: '已掌握',
+}
+
+const STATUS_OPTIONS: { id: MistakeReviewStatus | 'all'; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'pending', label: '待复盘' },
+  { id: 'reviewing', label: '复盘中' },
+  { id: 'mastered', label: '已掌握' },
+]
+
+type WorkspaceTab = 'mistakes' | 'lecture'
 
 export function Mistakes() {
+  const {
+    activeAccount,
+    getLatestDiagnostic,
+    getMistakes,
+    addMistakeRecord,
+    updateMistakeStatus,
+    deleteMistakeRecord,
+    getLectureNotes,
+    addLectureNote,
+    deleteLectureNote,
+  } = useApp()
+
+  const [subject, setSubject] = useState<SubjectId>('advanced_math')
+  const [direction, setDirection] = useState<EnglishDirection>('cet4')
+  const [tab, setTab] = useState<WorkspaceTab>('mistakes')
+
+  const effDirection = subject === 'english' ? direction : undefined
+  const chapters = useMemo(() => getChapters(subject, effDirection), [subject, effDirection])
+  const displayGrade =
+    getLatestDiagnostic(subject, effDirection)?.survey.grade ?? activeAccount.grade
+
+  const knowledgeOptions = useMemo(
+    () =>
+      chapters.flatMap((chapter) =>
+        chapter.knowledge.map((node) => ({
+          id: node.id,
+          name: node.name,
+          chapterTitle: chapter.title,
+        })),
+      ),
+    [chapters],
+  )
+
+  const mistakes = getMistakes(subject, effDirection)
+  const notes = getLectureNotes(subject, effDirection)
+  const pendingCount = mistakes.filter((item) => item.reviewStatus !== 'mastered').length
+
+  const qwenReady = isModelConfigured(activeAccount.aiConfig.qwenVision)
+  const visionDemoMode = !qwenReady || activeAccount.aiConfig.qwenVisionDemoMode
+  const deepseekReady = isModelConfigured(activeAccount.aiConfig.deepseek)
+
+  /* ---------------- Tab 1：错题 ---------------- */
+  const mistakeFileRef = useRef<HTMLInputElement>(null)
+  const [imageDataUrl, setImageDataUrl] = useState<string | null>(null)
+  const [userNote, setUserNote] = useState('')
+  const [analyzing, setAnalyzing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [analysis, setAnalysis] = useState<{
+    recognizedLatex: string
+    errorDiagnosis: string
+    standardSolution: string
+    isDemo: boolean
+  } | null>(null)
+  const [selectedKnowledgeIds, setSelectedKnowledgeIds] = useState<string[]>([])
+  const [mistakeError, setMistakeError] = useState<string | null>(null)
+  const [mistakeNotice, setMistakeNotice] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<MistakeReviewStatus | 'all'>('all')
+  const [previewImage, setPreviewImage] = useState<string | null>(null)
+
+  /* ---------------- Tab 2：课堂总结 ---------------- */
+  const lectureFileRef = useRef<HTMLInputElement>(null)
+  const [lectureText, setLectureText] = useState('')
+  const [lectureSource, setLectureSource] = useState('粘贴网课笔记')
+  const [lectureChapterId, setLectureChapterId] = useState('')
+  const [summarizing, setSummarizing] = useState(false)
+  const [summary, setSummary] = useState<LectureSummaryResult | null>(null)
+  const [lectureError, setLectureError] = useState<string | null>(null)
+  const [lectureNotice, setLectureNotice] = useState<string | null>(null)
+  const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
+  const [truncatedHint, setTruncatedHint] = useState(false)
+
+  function resetWorkspaceForSubject() {
+    setAnalysis(null)
+    setImageDataUrl(null)
+    setSelectedKnowledgeIds([])
+    setMistakeError(null)
+    setMistakeNotice(null)
+    setSummary(null)
+    setLectureError(null)
+    setLectureNotice(null)
+    setLectureChapterId('')
+    setTruncatedHint(false)
+  }
+
+  function selectSubject(id: SubjectId) {
+    if (id === subject) return
+    setSubject(id)
+    setStatusFilter('all')
+    resetWorkspaceForSubject()
+  }
+
+  function selectDirection(d: EnglishDirection) {
+    if (d === direction) return
+    setDirection(d)
+    setStatusFilter('all')
+    resetWorkspaceForSubject()
+  }
+
+  /* ---------------- 错题：图片与识别 ---------------- */
+
+  async function handleMistakeFile(file: File) {
+    setMistakeError(null)
+    setMistakeNotice(null)
+    try {
+      const dataUrl = await compressImageFile(file)
+      setImageDataUrl(dataUrl)
+      setAnalysis(null)
+      setSelectedKnowledgeIds([])
+      setMistakeNotice('图片已压缩就绪，可点击下方按钮开始 AI 识别。')
+    } catch (err) {
+      setMistakeError(err instanceof Error ? err.message : '图片处理失败，请换一张重试。')
+    }
+  }
+
+  function handleDemoImage() {
+    const dataUrl = createDemoMistakeImage(subject, effDirection)
+    if (!dataUrl) {
+      setMistakeError('当前浏览器不支持 Canvas，无法生成示例错题图。')
+      return
+    }
+    setImageDataUrl(dataUrl)
+    setAnalysis(null)
+    setSelectedKnowledgeIds([])
+    setMistakeError(null)
+    setMistakeNotice('已加载本学科示例错题图，可直接点击识别体验完整闭环。')
+  }
+
+  async function handleAnalyze() {
+    if (!imageDataUrl) {
+      setMistakeError('请先上传错题图片，或点击“加载示例错题图体验”。')
+      return
+    }
+    setAnalyzing(true)
+    setMistakeError(null)
+    setMistakeNotice(null)
+    setAnalysis(null)
+    try {
+      const result = await analyzeMistakeImage(
+        {
+          imageDataUrl,
+          subjectId: subject,
+          subjectLabel: SUBJECT_LABELS[subject],
+          direction: effDirection,
+          directionLabel: effDirection ? ENGLISH_DIRECTION_LABELS[effDirection] : undefined,
+          gradeLabel: GRADE_LABELS[displayGrade],
+          knowledgeOptions,
+          userNote: userNote.trim() || undefined,
+        },
+        activeAccount.aiConfig.qwenVision,
+        activeAccount.aiConfig.qwenVisionDemoMode,
+      )
+      setAnalysis(result)
+      setSelectedKnowledgeIds(result.knowledgeIds)
+    } catch (err) {
+      setMistakeError(err instanceof Error ? err.message : '识别失败，请稍后重试。')
+    } finally {
+      setAnalyzing(false)
+    }
+  }
+
+  function toggleKnowledge(id: string) {
+    setSelectedKnowledgeIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    )
+  }
+
+  async function handleSaveMistake() {
+    if (!analysis) return
+    if (selectedKnowledgeIds.length === 0) {
+      setMistakeError('请至少勾选一个关联知识点，便于掌握度联动。')
+      return
+    }
+    setSaving(true)
+    setMistakeError(null)
+    try {
+      const record: MistakeRecord = {
+        id: genId('mistake'),
+        accountId: activeAccount.id,
+        subjectId: subject,
+        direction: effDirection,
+        recognizedLatex: analysis.recognizedLatex,
+        errorDiagnosis: analysis.errorDiagnosis,
+        standardSolution: analysis.standardSolution,
+        knowledgeIds: selectedKnowledgeIds,
+        isDemo: analysis.isDemo,
+        reviewStatus: 'pending',
+        userNote: userNote.trim() || undefined,
+        createdAt: new Date().toISOString(),
+      }
+      await addMistakeRecord(record, imageDataUrl ?? undefined)
+      setImageDataUrl(null)
+      setAnalysis(null)
+      setSelectedKnowledgeIds([])
+      setUserNote('')
+      setMistakeNotice('已收录至错题本，关联知识点掌握度已更新，首页与课表将优先复盘。')
+    } catch (err) {
+      setMistakeError(err instanceof Error ? err.message : '收录失败，请重试。')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleStatusChange(record: MistakeRecord, status: MistakeReviewStatus) {
+    const wasMastered = record.reviewStatus === 'mastered'
+    updateMistakeStatus(record.id, status)
+    if (status === 'mastered' && !wasMastered) {
+      setMistakeNotice('已标记为“已掌握”，关联知识点掌握度 +6 分。')
+    } else if (wasMastered && status !== 'mastered') {
+      setMistakeNotice('已取消“已掌握”，掌握度按记录对称回退。')
+    } else {
+      setMistakeNotice(`复盘状态已更新为“${STATUS_LABEL[status]}”。`)
+    }
+  }
+
+  async function handleDeleteMistake(record: MistakeRecord) {
+    await deleteMistakeRecord(record.id)
+    setMistakeNotice('错题已删除，关联图片已从本地存储清理。')
+  }
+
+  const filteredMistakes =
+    statusFilter === 'all'
+      ? mistakes
+      : mistakes.filter((item) => item.reviewStatus === statusFilter)
+
+  /* ---------------- 课堂总结 ---------------- */
+
+  async function handleLectureFile(file: File) {
+    setLectureError(null)
+    setLectureNotice(null)
+    try {
+      const raw = await readSubtitleFile(file)
+      const cleaned = cleanSubtitle(raw)
+      setLectureText(cleaned.text)
+      setLectureSource(file.name)
+      setTruncatedHint(cleaned.truncated)
+      setLectureNotice(
+        cleaned.truncated
+          ? `原文较长，已截取前 ${MAX_LECTURE_CHARS} 字用于提炼，避免超长上下文报错。`
+          : `已读取 ${file.name}，并自动剥离字幕序号与时间轴。`,
+      )
+    } catch (err) {
+      setLectureError(err instanceof Error ? err.message : '文件读取失败，请重试。')
+    }
+  }
+
+  function handleDemoLecture() {
+    const cleaned = cleanSubtitle(getDemoLectureText(subject, effDirection))
+    setLectureText(cleaned.text)
+    setLectureSource('示例课堂字幕（演示）')
+    setTruncatedHint(false)
+    setLectureError(null)
+    setLectureNotice('已填入本学科示例课堂文本，可直接点击提炼。')
+  }
+
+  async function handleSummarize() {
+    const cleaned = cleanSubtitle(lectureText)
+    if (cleaned.text.length < 40) {
+      setLectureError('课堂文本太短，请至少提供几十字的内容再提炼。')
+      return
+    }
+    setSummarizing(true)
+    setLectureError(null)
+    setLectureNotice(null)
+    setSummary(null)
+    try {
+      const result = await summarizeLectureText(
+        {
+          text: cleaned.text,
+          source: lectureSource.trim() || '粘贴网课笔记',
+          subjectId: subject,
+          subjectLabel: SUBJECT_LABELS[subject],
+          direction: effDirection,
+          directionLabel: effDirection ? ENGLISH_DIRECTION_LABELS[effDirection] : undefined,
+          gradeLabel: GRADE_LABELS[displayGrade],
+          chapters: chapters.map((chapter) => ({
+            id: chapter.id,
+            order: chapter.order,
+            title: chapter.title,
+          })),
+          chapterId: lectureChapterId || undefined,
+        },
+        activeAccount.aiConfig.deepseek,
+      )
+      setSummary(result)
+      const note: LectureNote = {
+        id: genId('lecture'),
+        accountId: activeAccount.id,
+        subjectId: subject,
+        direction: effDirection,
+        title: result.title,
+        source: lectureSource.trim() || '粘贴网课笔记',
+        rawText: cleaned.text,
+        outline: result.outline,
+        formulaCards: result.formulaItems.map((item) => item.latex),
+        formulaItems: result.formulaItems,
+        highFreqPoints: result.highFreqPoints,
+        chapterId: result.chapterId,
+        chapterTitle: chapters.find((chapter) => chapter.id === result.chapterId)?.title,
+        sourceType: result.sourceType,
+        createdAt: new Date().toISOString(),
+      }
+      addLectureNote(note)
+      setLectureNotice(
+        result.sourceType === 'deepseek'
+          ? 'DeepSeek 已提炼完成，并保存到历史记录。'
+          : '已生成智能演示总结，并保存到历史记录。',
+      )
+    } catch (err) {
+      setLectureError(err instanceof Error ? err.message : '总结失败，请稍后重试。')
+    } finally {
+      setSummarizing(false)
+    }
+  }
+
+  async function handleCopyLatex(latex: string, index: number) {
+    try {
+      await navigator.clipboard.writeText(latex)
+      setCopiedIndex(index)
+      window.setTimeout(() => setCopiedIndex(null), 1500)
+    } catch {
+      setLectureError('复制失败，请手动选择公式源码复制。')
+    }
+  }
+
+  function viewHistoryNote(note: LectureNote) {
+    setSummary({
+      title: note.title ?? '课堂总结',
+      chapterId: note.chapterId,
+      outline: note.outline,
+      formulaItems:
+        note.formulaItems ??
+        note.formulaCards.map((latex, index) => ({
+          name: `公式 ${index + 1}`,
+          latex,
+          note: '',
+        })),
+      highFreqPoints: note.highFreqPoints,
+      sourceType: note.sourceType ?? 'demo',
+    })
+    setLectureNotice('已载入历史总结，可继续复制公式或删除记录。')
+  }
+
   return (
     <div className="space-y-6">
-      <ComingSoon
-        module="模块 4 · 错题试卷分析与课堂总结"
-        title="图片识别错因 + 课堂文本公式提炼"
-        description="下阶段将支持：错题拍照/上传图片走阿里云百炼 Qwen-VL 识别（暂未充值时自动启用视觉演示模式，给出含标准 LaTeX 错因分析与知识点扣分的模拟结果）；字幕/讲义/视频文本走 DeepSeek 提炼知识大纲与重要公式速查卡。"
-      />
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="card">
-          <div className="flex items-center gap-2 text-text">
-            <FileImage size={16} className="text-accent" />
-            <span className="font-medium">错题图片识别（待实现）</span>
+      {/* ===== 顶部：学科 / 子方向 / 双 Tab ===== */}
+      <section className="card">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="inline-flex items-center gap-1 text-xs text-accent">
+              <FileText size={13} /> 错题与课堂总结
+            </p>
+            <h2 className="mt-1 text-lg font-semibold text-text">错题试卷分析与公式速查</h2>
           </div>
-          <p className="mt-1.5 text-xs text-text-muted">未配置 Qwen-VL Key 时，自动平滑降级为本地模拟批改，并温和提示待充值后切换实时识图。</p>
+          <div className="flex flex-wrap gap-2">
+            {CURRICULUM_LIST.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectSubject(item.id)}
+                className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                  subject === item.id
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                }`}
+              >
+                {item.name}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="card">
-          <div className="flex items-center gap-2 text-text">
-            <Wand2 size={16} className="text-accent" />
-            <span className="font-medium">公式渲染已就绪</span>
+        {subject === 'english' && (
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-border pt-3">
+            {(['cet4', 'cet6', 'ielts'] as EnglishDirection[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => selectDirection(item)}
+                className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                  direction === item
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                }`}
+              >
+                {ENGLISH_DIRECTION_LABELS[item]}
+              </button>
+            ))}
           </div>
-          <p className="mt-1.5 text-xs text-text-muted">KaTeX 行内与块级公式均可渲染，异常公式优雅降级。示例：</p>
-          <div className="mt-2 rounded-md bg-surface-2 p-3 text-sm text-text">
-            <MathText text={'不定积分基本公式：$\\int x^n\\,dx = \\dfrac{x^{n+1}}{n+1} + C\\ (n\\neq -1)$，以及 $\\int \\dfrac{1}{x}\\,dx = \\ln|x| + C$。'} />
+        )}
+
+        <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-3">
+          <button
+            type="button"
+            onClick={() => setTab('mistakes')}
+            className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-sm transition-colors ${
+              tab === 'mistakes'
+                ? 'border-accent bg-accent-soft text-accent'
+                : 'border-border bg-white text-text-muted hover:bg-surface-2'
+            }`}
+          >
+            <FileImage size={15} /> 错题试卷分析与错题本
+            <span className="chip bg-surface-2 text-text-subtle">{pendingCount}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('lecture')}
+            className={`inline-flex items-center gap-2 rounded-md border px-3.5 py-2 text-sm transition-colors ${
+              tab === 'lecture'
+                ? 'border-accent bg-accent-soft text-accent'
+                : 'border-border bg-white text-text-muted hover:bg-surface-2'
+            }`}
+          >
+            <BookOpen size={15} /> 课堂总结与公式速查卡
+            <span className="chip bg-surface-2 text-text-subtle">{notes.length}</span>
+          </button>
+        </div>
+      </section>
+
+      {tab === 'mistakes' && (
+        <>
+          {mistakeNotice && (
+            <div role="status" className="rounded-md border border-success/30 bg-success-soft px-4 py-3 text-sm text-success">
+              {mistakeNotice}
+            </div>
+          )}
+
+          {/* 上传与诊断区 */}
+          <section className="card space-y-4">
+            <div>
+              <h3 className="font-semibold text-text">上传错题 / 试卷图片</h3>
+              <p className="mt-1 text-xs text-text-muted">
+                支持点击选择或拖拽 JPG / PNG / WebP，手机端可直接拍照。图片会先本地压缩，再存入 IndexedDB。
+              </p>
+            </div>
+
+            <div
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => {
+                event.preventDefault()
+                const file = event.dataTransfer.files?.[0]
+                if (file) void handleMistakeFile(file)
+              }}
+              className="rounded-lg border-2 border-dashed border-border-strong bg-surface-2/40 px-4 py-6 text-center"
+            >
+              {imageDataUrl ? (
+                <div className="flex flex-col items-center gap-3">
+                  <img
+                    src={imageDataUrl}
+                    alt="待识别的错题图"
+                    className="max-h-64 w-auto rounded-md border border-border bg-white object-contain"
+                  />
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs"
+                      onClick={() => mistakeFileRef.current?.click()}
+                    >
+                      <Upload size={13} /> 重新选择图片
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost text-xs"
+                      onClick={() => {
+                        setImageDataUrl(null)
+                        setAnalysis(null)
+                        setSelectedKnowledgeIds([])
+                      }}
+                    >
+                      移除图片
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-3">
+                  <Upload size={26} className="text-text-subtle" />
+                  <p className="text-sm text-text-muted">拖拽图片到此处，或点击下方按钮选择文件</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-primary text-xs"
+                      onClick={() => mistakeFileRef.current?.click()}
+                    >
+                      <Upload size={13} /> 选择图片
+                    </button>
+                    <button type="button" className="btn-secondary text-xs" onClick={handleDemoImage}>
+                      <ImagePlus size={13} /> 加载示例错题图体验
+                    </button>
+                  </div>
+                </div>
+              )}
+              <input
+                ref={mistakeFileRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                capture="environment"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) void handleMistakeFile(file)
+                }}
+              />
+            </div>
+
+            <div>
+              <label className="label" htmlFor="mistake-user-note">
+                补充我的卡壳点或错误思路（可选）
+              </label>
+              <textarea
+                id="mistake-user-note"
+                className="input min-h-[72px] resize-y"
+                placeholder="例如：分部积分时总是选错 u 与 dv，整理符号容易漏负号……"
+                value={userNote}
+                onChange={(event) => setUserNote(event.target.value)}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={analyzing}
+                onClick={() => void handleAnalyze()}
+              >
+                {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
+                {analyzing ? '正在识别题目与错因…' : 'AI 识别题目与错因分析'}
+              </button>
+              <span
+                className={`chip ${
+                  visionDemoMode ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
+                }`}
+              >
+                <Sparkles size={12} />
+                {visionDemoMode ? '视觉演示模式 Mock Demo' : 'Qwen-VL 实时识图'}
+              </span>
+            </div>
+
+            {visionDemoMode && (
+              <p className="text-xs leading-relaxed text-text-subtle">
+                当前为视觉演示模式（Mock Demo），已完整演示错因分析与掌握度扣分联动；
+                待充值配置通义千问 Qwen-VL API Key 后零改动切换实时识图。
+              </p>
+            )}
+
+            {mistakeError && (
+              <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <span>{mistakeError}</span>
+              </div>
+            )}
+          </section>
+
+          {/* 诊断结果预览与入库 */}
+          {analysis && (
+            <section className="card space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold text-text">识别结果与入库确认</h3>
+                <span
+                  className={`chip ${
+                    analysis.isDemo ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
+                  }`}
+                >
+                  <Sparkles size={12} />
+                  {analysis.isDemo ? '视觉演示结果' : 'Qwen-VL 实时识别'}
+                </span>
+              </div>
+
+              <div className="rounded-md bg-surface-2 p-3 text-sm leading-relaxed text-text">
+                <div className="mb-1 text-xs font-medium text-text-subtle">识别出的题干</div>
+                <MathText text={analysis.recognizedLatex} />
+              </div>
+
+              <div>
+                <div className="mb-1 text-xs font-medium text-text-subtle">错因诊断</div>
+                <div className="text-sm leading-relaxed text-text">
+                  <MathText text={analysis.errorDiagnosis} />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 text-xs font-medium text-text-subtle">标准解析</div>
+                <div className="text-sm leading-relaxed text-text">
+                  <MathText text={analysis.standardSolution} />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-xs font-medium text-text-subtle">
+                  关联知识点（可微调勾选，收录时每个知识点扣 8 分）
+                </div>
+                <div className="max-h-64 space-y-2 overflow-y-auto rounded-md border border-border bg-surface-2/40 p-3">
+                  {chapters.map((chapter) => (
+                    <div key={chapter.id}>
+                      <div className="text-xs font-medium text-text-subtle">
+                        第 {chapter.order} 章 {chapter.title}
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {chapter.knowledge.map((node) => {
+                          const active = selectedKnowledgeIds.includes(node.id)
+                          return (
+                            <button
+                              key={node.id}
+                              type="button"
+                              onClick={() => toggleKnowledge(node.id)}
+                              className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                                active
+                                  ? 'border-accent bg-accent-soft text-accent'
+                                  : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                              }`}
+                            >
+                              {node.name}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="btn-primary w-full sm:w-auto"
+                disabled={saving}
+                onClick={() => void handleSaveMistake()}
+              >
+                {saving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
+                {saving ? '正在收录…' : '收入错题本并扣减掌握度（-8 分）'}
+              </button>
+            </section>
+          )}
+
+          {/* 错题本列表 */}
+          <section className="card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-text">错题本</h3>
+                <p className="mt-0.5 text-xs text-text-subtle">
+                  共 {mistakes.length} 道，待复盘 {pendingCount} 道；切换“已掌握”可回升掌握度。
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {STATUS_OPTIONS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setStatusFilter(item.id)}
+                    className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                      statusFilter === item.id
+                        ? 'border-accent bg-accent-soft text-accent'
+                        : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredMistakes.length === 0 ? (
+              <p className="rounded-md bg-surface-2 px-4 py-6 text-center text-sm text-text-muted">
+                {mistakes.length === 0
+                  ? '当前学科还没有错题，上传或加载示例错题图即可体验完整分析闭环。'
+                  : '当前筛选条件下暂无错题。'}
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {filteredMistakes.map((record) => (
+                  <li key={record.id} className="flex gap-3 py-3">
+                    <MistakeThumb record={record} onPreview={setPreviewImage} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`chip ${
+                            record.isDemo
+                              ? 'bg-warning-soft text-warning'
+                              : 'bg-success-soft text-success'
+                          }`}
+                        >
+                          {record.isDemo ? '视觉演示模式' : 'Qwen-VL 实时识图'}
+                        </span>
+                        <span className="text-xs text-text-subtle">
+                          {new Date(record.createdAt).toLocaleString('zh-CN')}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 text-sm leading-relaxed text-text">
+                        <MathText text={record.recognizedLatex} />
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {record.knowledgeIds.map((id) => {
+                          const name = knowledgeOptions.find((item) => item.id === id)?.name
+                          return (
+                            <span
+                              key={id}
+                              className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted"
+                            >
+                              {name ?? id}
+                            </span>
+                          )
+                        })}
+                      </div>
+                      {record.userNote && (
+                        <p className="mt-1 text-xs text-text-subtle">我的卡壳点：{record.userNote}</p>
+                      )}
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {(['pending', 'reviewing', 'mastered'] as MistakeReviewStatus[]).map(
+                          (status) => (
+                            <button
+                              key={status}
+                              type="button"
+                              onClick={() => handleStatusChange(record, status)}
+                              className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                                record.reviewStatus === status
+                                  ? 'border-accent bg-accent-soft text-accent'
+                                  : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                              }`}
+                            >
+                              {STATUS_LABEL[status]}
+                            </button>
+                          ),
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-ghost h-8 shrink-0 p-1.5 text-danger"
+                      aria-label="删除该错题"
+                      onClick={() => void handleDeleteMistake(record)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+
+      {tab === 'lecture' && (
+        <>
+          {lectureNotice && (
+            <div role="status" className="rounded-md border border-success/30 bg-success-soft px-4 py-3 text-sm text-success">
+              {lectureNotice}
+            </div>
+          )}
+
+          {/* 课堂文本导入 */}
+          <section className="card space-y-4">
+            <div>
+              <h3 className="font-semibold text-text">导入课堂文本</h3>
+              <p className="mt-1 text-xs text-text-muted">
+                支持上传 .srt / .txt / .md 字幕或讲义，也可直接粘贴网课逐字稿；仅处理纯文本，不解析 PDF。
+              </p>
+            </div>
+
+            <textarea
+              className="input min-h-[180px] resize-y font-mono text-xs leading-relaxed"
+              placeholder="粘贴课堂逐字稿、网课字幕或讲义文本……"
+              value={lectureText}
+              onChange={(event) => {
+                setLectureText(event.target.value)
+                setLectureSource('粘贴网课笔记')
+              }}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn-secondary text-xs"
+                onClick={() => lectureFileRef.current?.click()}
+              >
+                <Upload size={13} /> 上传字幕 / 讲义文件
+              </button>
+              <button type="button" className="btn-secondary text-xs" onClick={handleDemoLecture}>
+                <Sparkles size={13} /> 填入本学科示例课堂文本
+              </button>
+              <input
+                ref={lectureFileRef}
+                type="file"
+                accept=".srt,.txt,.md,text/plain"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) void handleLectureFile(file)
+                }}
+              />
+              {truncatedHint && (
+                <span className="text-xs text-warning">已按 {MAX_LECTURE_CHARS} 字上限截取</span>
+              )}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="lecture-source">
+                  来源说明
+                </label>
+                <input
+                  id="lecture-source"
+                  className="input"
+                  value={lectureSource}
+                  onChange={(event) => setLectureSource(event.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="lecture-chapter">
+                  关联章节（可选）
+                </label>
+                <select
+                  id="lecture-chapter"
+                  className="input"
+                  value={lectureChapterId}
+                  onChange={(event) => setLectureChapterId(event.target.value)}
+                >
+                  <option value="">由 AI 自动匹配章节</option>
+                  {chapters.map((chapter) => (
+                    <option key={chapter.id} value={chapter.id}>
+                      第 {chapter.order} 章 {chapter.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={summarizing}
+                onClick={() => void handleSummarize()}
+              >
+                {summarizing ? <Loader2 size={15} className="animate-spin" /> : <Wand2 size={15} />}
+                {summarizing ? '正在提炼大纲与公式…' : '提炼知识大纲与公式速查卡'}
+              </button>
+              <span
+                className={`chip ${
+                  deepseekReady ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'
+                }`}
+              >
+                <Sparkles size={12} />
+                {deepseekReady ? 'DeepSeek 实时提炼' : '智能演示总结'}
+              </span>
+            </div>
+
+            {lectureError && (
+              <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <span>{lectureError}</span>
+              </div>
+            )}
+          </section>
+
+          {/* 总结展示 */}
+          {summary && (
+            <section className="card space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-text">{summary.title}</h3>
+                  <p className="mt-0.5 text-xs text-text-subtle">
+                    {summary.chapterId
+                      ? `关联章节：${chapters.find((chapter) => chapter.id === summary.chapterId)?.title ?? '—'}`
+                      : '未关联具体章节'}
+                  </p>
+                </div>
+                <span
+                  className={`chip ${
+                    summary.sourceType === 'deepseek'
+                      ? 'bg-success-soft text-success'
+                      : 'bg-warning-soft text-warning'
+                  }`}
+                >
+                  {summary.sourceType === 'deepseek' ? 'DeepSeek 实时提炼' : '智能演示总结'}
+                </span>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-sm font-medium text-text">核心知识大纲</div>
+                <ol className="list-decimal space-y-1 pl-5 text-sm leading-relaxed text-text-muted">
+                  {summary.outline.map((item, index) => (
+                    <li key={`${index}-${item}`}>{item}</li>
+                  ))}
+                </ol>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-sm font-medium text-text">
+                  重要公式 / 核心结构速查卡片
+                </div>
+                {summary.formulaItems.length === 0 ? (
+                  <p className="text-sm text-text-muted">本次未提炼出结构化公式卡片。</p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {summary.formulaItems.map((item, index) => (
+                      <div
+                        key={`${item.name}-${index}`}
+                        className="rounded-md border border-border bg-white p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-sm font-medium text-text">{item.name}</div>
+                          <button
+                            type="button"
+                            className="btn-ghost shrink-0 p-1"
+                            aria-label={`复制公式：${item.name}`}
+                            onClick={() => void handleCopyLatex(item.latex, index)}
+                          >
+                            {copiedIndex === index ? (
+                              <Check size={13} className="text-success" />
+                            ) : (
+                              <Copy size={13} />
+                            )}
+                          </button>
+                        </div>
+                        <div className="mt-2 overflow-x-auto rounded bg-surface-2 px-2 py-1.5 text-sm text-text">
+                          <MathText text={`$$${item.latex}$$`} />
+                        </div>
+                        {item.note && (
+                          <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+                            <MathText text={item.note} />
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-sm font-medium text-text">高频考点</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {summary.highFreqPoints.map((point) => (
+                    <span key={point} className="chip bg-accent-soft text-accent">
+                      {point}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 历史课堂总结 */}
+          <section className="card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold text-text">历史课堂总结</h3>
+              <span className="text-xs text-text-subtle">共 {notes.length} 条</span>
+            </div>
+            {notes.length === 0 ? (
+              <p className="mt-3 rounded-md bg-surface-2 px-4 py-6 text-center text-sm text-text-muted">
+                还没有保存的课堂总结，提炼一次即可自动归档到此处。
+              </p>
+            ) : (
+              <ul className="mt-2 divide-y divide-border">
+                {notes.map((note) => (
+                  <li key={note.id} className="flex items-start gap-3 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => viewHistoryNote(note)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-text">
+                          {note.title ?? '课堂总结'}
+                        </span>
+                        <span
+                          className={`chip ${
+                            note.sourceType === 'deepseek'
+                              ? 'bg-success-soft text-success'
+                              : 'bg-warning-soft text-warning'
+                          }`}
+                        >
+                          {note.sourceType === 'deepseek' ? 'DeepSeek 实时提炼' : '智能演示总结'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-text-subtle">
+                        {new Date(note.createdAt).toLocaleString('zh-CN')} · {note.source}
+                        {note.chapterTitle ? ` · ${note.chapterTitle}` : ''}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost shrink-0 p-1.5 text-danger"
+                      aria-label="删除该课堂总结"
+                      onClick={() => deleteLectureNote(note.id)}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* 大图预览 */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-h-full max-w-3xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <img
+              src={previewImage}
+              alt="错题原图大图"
+              className="max-h-[80vh] w-auto rounded-lg bg-white"
+            />
+            <button
+              type="button"
+              aria-label="关闭大图"
+              onClick={() => setPreviewImage(null)}
+              className="absolute right-2 top-2 rounded-full bg-white/90 p-1.5 text-text shadow-sm hover:bg-white"
+            >
+              <X size={16} />
+            </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
+  )
+}
+
+/** 错题缩略图：按 imageKey 从 IndexedDB 异步加载 */
+function MistakeThumb({
+  record,
+  onPreview,
+}: {
+  record: MistakeRecord
+  onPreview: (url: string) => void
+}) {
+  const [url, setUrl] = useState<string | null>(record.imageDataUrl ?? null)
+
+  useEffect(() => {
+    const key = record.imageKey
+    if (url || !key) return
+    let cancelled = false
+    void getMediaImage(key).then((dataUrl) => {
+      if (!cancelled && dataUrl) setUrl(dataUrl)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [record.imageKey, url])
+
+  if (!url) {
+    return (
+      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-md bg-surface-2 text-text-subtle">
+        <FileImage size={18} />
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onPreview(url)}
+      aria-label="查看错题原图"
+      className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-border bg-surface-2"
+    >
+      <img src={url} alt="错题原图缩略图" className="h-full w-full object-cover" />
+    </button>
   )
 }

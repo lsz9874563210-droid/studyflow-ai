@@ -72,7 +72,13 @@ export function loadStudyStore(): StudyDataStore {
   return Object.fromEntries(
     Object.entries(store).map(([accountId, data]) => [
       accountId,
-      { ...createEmptyAccountStudyData(), ...data, plansByKey: data.plansByKey ?? {} },
+      {
+        ...createEmptyAccountStudyData(),
+        ...data,
+        plansByKey: data.plansByKey ?? {},
+        mistakes: data.mistakes ?? [],
+        lectureNotes: data.lectureNotes ?? [],
+      },
     ]),
   )
 }

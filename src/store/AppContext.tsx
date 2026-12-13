@@ -7,8 +7,8 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { createAccount, createGuestAccount } from '@/data/defaults'
-import { getAllKnowledge, progressKey } from '@/data/curriculum'
+import { createAccount, createGuestAccount, genId } from '@/data/defaults'
+import { getAllKnowledge, getChapters, progressKey } from '@/data/curriculum'
 import { getDemoMastery, getDemoStudyPlan } from '@/data/demo'
 import {
   loadAccountStore,
@@ -16,6 +16,7 @@ import {
   saveAccountStore,
   saveStudyStore,
 } from '@/lib/storage'
+import { deleteAccountMedia, deleteMediaImage, saveMediaImage } from '@/lib/mediaDb'
 import { createEmptyAccountStudyData } from '@/types/study'
 import type {
   AccountProfile,
@@ -27,6 +28,9 @@ import type {
   GradeLevel,
   KnowledgeNode,
   LearningProgress,
+  LectureNote,
+  MistakeRecord,
+  MistakeReviewStatus,
   StudyPlan,
   SubjectId,
 } from '@/types/study'
@@ -57,6 +61,15 @@ interface AppContextValue {
     direction: EnglishDirection | undefined,
     taskId: string,
   ) => void
+
+  /* ---------- 错题本与课堂总结 ---------- */
+  getMistakes: (subjectId?: SubjectId, direction?: EnglishDirection) => MistakeRecord[]
+  addMistakeRecord: (record: MistakeRecord, imageDataUrl?: string) => Promise<void>
+  updateMistakeStatus: (mistakeId: string, status: MistakeReviewStatus) => void
+  deleteMistakeRecord: (mistakeId: string) => Promise<void>
+  getLectureNotes: (subjectId?: SubjectId, direction?: EnglishDirection) => LectureNote[]
+  addLectureNote: (note: LectureNote) => void
+  deleteLectureNote: (noteId: string) => void
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -131,6 +144,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const next = { ...prev }
       delete next[id]
       return next
+    })
+    void deleteAccountMedia(id).catch(() => {
+      /* 图片清理失败不影响账号删除 */
     })
   }, [])
 
@@ -314,6 +330,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
           )
         }
 
+        // 新课打卡同步推进“当前进度”，保证首页概览的进度与已学知识点数一致
+        let nextProgressByKey = data.progressByKey ?? {}
+        if (task.type === 'new_chapter' && completing && task.chapterId) {
+          const chapters = getChapters(subjectId, direction)
+          const targetChapter = chapters.find((chapter) => chapter.id === task.chapterId)
+          const currentOrder =
+            chapters.find(
+              (chapter) => chapter.id === nextProgressByKey[key]?.currentChapterId,
+            )?.order ?? 0
+          if (targetChapter && targetChapter.order > currentOrder) {
+            nextProgressByKey = {
+              ...nextProgressByKey,
+              [key]: {
+                subjectId,
+                direction,
+                currentChapterId: task.chapterId,
+                accountId: activeAccount.id,
+                updatedAt: now,
+              },
+            }
+          }
+        }
+
         const updatedPlan: StudyPlan = {
           ...plan,
           tasks: plan.tasks.map((item) =>
@@ -332,13 +371,183 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return {
           ...data,
           plansByKey: { ...(data.plansByKey ?? {}), [key]: updatedPlan },
+          progressByKey: nextProgressByKey,
           ...(nextNodes
             ? { knowledgeByKey: { ...data.knowledgeByKey, [key]: nextNodes } }
             : {}),
         }
       })
     },
-    [updateCurrentStudy, activeAccount.isGuest],
+    [updateCurrentStudy, activeAccount.isGuest, activeAccount.id],
+  )
+
+  /* ---------- 错题本 ---------- */
+
+  const getMistakes = useCallback(
+    (subjectId?: SubjectId, direction?: EnglishDirection): MistakeRecord[] => {
+      const list = currentStudy().mistakes ?? []
+      return list
+        .filter(
+          (item) =>
+            (!subjectId || item.subjectId === subjectId) &&
+            (!direction || item.direction === direction),
+        )
+        .slice()
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    },
+    [currentStudy],
+  )
+
+  const addMistakeRecord = useCallback(
+    async (record: MistakeRecord, imageDataUrl?: string) => {
+      let imageKey = record.imageKey
+      if (!imageKey && imageDataUrl) {
+        imageKey = genId('img')
+        await saveMediaImage(imageKey, activeAccount.id, imageDataUrl)
+      }
+      const penalty = 8
+      const now = new Date().toISOString()
+      updateCurrentStudy((data) => {
+        const key = progressKey(record.subjectId, record.direction)
+        // 未初始化该学科画像时，先从内置大纲（游客则用示例画像）初始化，再对关联知识点扣分
+        const baseNodes =
+          data.knowledgeByKey[key] ??
+          (activeAccount.isGuest
+            ? getDemoMastery(record.subjectId, record.direction)
+            : getAllKnowledge(record.subjectId, record.direction))
+        const targetIds = new Set(record.knowledgeIds)
+        const nextNodes = baseNodes.map((node) => {
+          if (!targetIds.has(node.id)) return node
+          const masteryScore = Math.max(15, node.masteryScore - penalty)
+          return {
+            ...node,
+            isLearned: true,
+            masteryScore,
+            isWeak: masteryScore < 60,
+            lastPracticedAt: now,
+          }
+        })
+        return {
+          ...data,
+          knowledgeByKey: { ...data.knowledgeByKey, [key]: nextNodes },
+          mistakes: [
+            {
+              ...record,
+              accountId: activeAccount.id,
+              imageKey,
+              penaltyApplied: penalty,
+            },
+            ...(data.mistakes ?? []),
+          ],
+        }
+      })
+    },
+    [updateCurrentStudy, activeAccount.id, activeAccount.isGuest],
+  )
+
+  const updateMistakeStatus = useCallback(
+    (mistakeId: string, status: MistakeReviewStatus) => {
+      const bonus = 6
+      updateCurrentStudy((data) => {
+        const mistakes = data.mistakes ?? []
+        const target = mistakes.find((item) => item.id === mistakeId)
+        if (!target || target.reviewStatus === status) return data
+
+        const wasMastered = target.reviewStatus === 'mastered'
+        const willMaster = status === 'mastered'
+        const key = progressKey(target.subjectId, target.direction)
+        let nodes = data.knowledgeByKey[key]
+        let masteredBonusApplied = target.masteredBonusApplied
+
+        if (nodes && target.knowledgeIds.length > 0) {
+          const ids = new Set(target.knowledgeIds)
+          const now = new Date().toISOString()
+          if (willMaster && !wasMastered) {
+            nodes = nodes.map((node) => {
+              if (!ids.has(node.id)) return node
+              const masteryScore = Math.min(95, node.masteryScore + bonus)
+              return {
+                ...node,
+                masteryScore,
+                isWeak: masteryScore < 60,
+                lastPracticedAt: now,
+              }
+            })
+            masteredBonusApplied = bonus
+          } else if (!willMaster && wasMastered) {
+            const revert = target.masteredBonusApplied ?? 0
+            nodes = nodes.map((node) => {
+              if (!ids.has(node.id)) return node
+              const masteryScore = Math.max(0, node.masteryScore - revert)
+              return { ...node, masteryScore, isWeak: masteryScore < 60 }
+            })
+            masteredBonusApplied = 0
+          }
+        }
+
+        return {
+          ...data,
+          mistakes: mistakes.map((item) =>
+            item.id === mistakeId
+              ? { ...item, reviewStatus: status, masteredBonusApplied }
+              : item,
+          ),
+          ...(nodes ? { knowledgeByKey: { ...data.knowledgeByKey, [key]: nodes } } : {}),
+        }
+      })
+    },
+    [updateCurrentStudy],
+  )
+
+  const deleteMistakeRecord = useCallback(
+    async (mistakeId: string) => {
+      const target = (currentStudy().mistakes ?? []).find((item) => item.id === mistakeId)
+      updateCurrentStudy((data) => ({
+        ...data,
+        mistakes: (data.mistakes ?? []).filter((item) => item.id !== mistakeId),
+      }))
+      if (target?.imageKey) {
+        await deleteMediaImage(target.imageKey)
+      }
+    },
+    [updateCurrentStudy, currentStudy],
+  )
+
+  /* ---------- 课堂总结 ---------- */
+
+  const getLectureNotes = useCallback(
+    (subjectId?: SubjectId, direction?: EnglishDirection): LectureNote[] => {
+      const list = currentStudy().lectureNotes ?? []
+      return list
+        .filter(
+          (item) =>
+            (!subjectId || item.subjectId === subjectId) &&
+            (!direction || item.direction === direction),
+        )
+        .slice()
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    },
+    [currentStudy],
+  )
+
+  const addLectureNote = useCallback(
+    (note: LectureNote) => {
+      updateCurrentStudy((data) => ({
+        ...data,
+        lectureNotes: [{ ...note, accountId: activeAccount.id }, ...(data.lectureNotes ?? [])],
+      }))
+    },
+    [updateCurrentStudy, activeAccount.id],
+  )
+
+  const deleteLectureNote = useCallback(
+    (noteId: string) => {
+      updateCurrentStudy((data) => ({
+        ...data,
+        lectureNotes: (data.lectureNotes ?? []).filter((item) => item.id !== noteId),
+      }))
+    },
+    [updateCurrentStudy],
   )
 
   const value = useMemo<AppContextValue>(
@@ -358,6 +567,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      getMistakes,
+      addMistakeRecord,
+      updateMistakeStatus,
+      deleteMistakeRecord,
+      getLectureNotes,
+      addLectureNote,
+      deleteLectureNote,
     }),
     [
       activeAccount,
@@ -375,6 +591,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      getMistakes,
+      addMistakeRecord,
+      updateMistakeStatus,
+      deleteMistakeRecord,
+      getLectureNotes,
+      addLectureNote,
+      deleteLectureNote,
     ],
   )
 

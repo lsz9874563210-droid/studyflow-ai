@@ -561,8 +561,9 @@
 
 | 产物 | 路径 | 体积 |
 | --- | --- | --- |
-| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 122.2 MB（128,094,371 字节，第 7.2 阶段满血版：新图标 + 公共真 AI 通道 + 官方云同步） |
-| 免安装目录版 | `release/win-unpacked/StudyFlow AI.exe` | 随目录分发 |
+| Windows NSIS 安装包（V1.2.1 补打） | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 122.2 MB（128,118,418 字节，2026-12-13 21:55 打包，含 V1.2.1 争议纠错、7 天示例档案、代理失败回滚与公共服务通道） |
+| 免安装目录版（V1.2.1 补打） | `release/win-unpacked/StudyFlow AI.exe` | 250,873,856 字节，桌面快捷方式已指向此目录 |
+| SHA256 | `release/StudyFlow-AI-Setup-1.0.0.exe` | `2F315CB076E17FBF8BF12BC863CFC7DA1008A8AE573CFE312D92A1ED7E9B7AFC` |
 
 ### 5.3 开发会话记录（交稿核对用）
 

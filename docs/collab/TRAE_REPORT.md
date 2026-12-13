@@ -631,7 +631,7 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 
 ### 14.7 合规红线核对
 
-- 未新增计划外功能，未做全局深色模式，未引入 `pdfjs-dist`，未重打 Windows `.exe`，`release/` 仍不参与 Git 提交。
+- 未新增计划外功能，未做全局深色模式，未引入 `pdfjs-dist`，V1.2.1 封板提交时未重打 Windows `.exe`（后续按用户要求补打，见 14.9），`release/` 仍不参与 Git 提交。
 - 全仓 0 直角引号、0 硬编码 API Key（`sk-` 模式 0 匹配）；本轮未新增任何第三方 npm 依赖。
 - API Key 仍仅在本机加密存储，云端同步与离线导出继续物理剥离。
 
@@ -644,5 +644,13 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 | 修改（状态 / 服务） | `src/store/appContext.ts`、`src/store/AppContext.tsx`、`src/services/aiClient.ts`、`api/ai-proxy.ts`、`functions/api/ai-proxy.ts` |
 | 修改（页面 / 组件） | `src/pages/QuizMe.tsx`、`src/pages/Mistakes.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/DailyPlan.tsx`、`src/components/AiTutorDrawer.tsx`、`src/components/layout/AppLayout.tsx`、`src/components/layout/AccountSwitcher.tsx` |
 | 文档 / SQL | `docs/collab/TRAE_REPORT.md`、`docs/supabase_schema.sql`、`PROJECT_NOTES.md`、`README.md` |
+
+### 14.9 V1.2.1 桌面安装包补打记录（2026-12-13 21:55）
+
+- 按用户要求注入 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev` 后重新执行前端构建与 electron-builder，生成包含 V1.2.1 全部改动的 Windows 包。
+- 新安装包：`release/StudyFlow-AI-Setup-1.0.0.exe`，128,118,418 字节，SHA256 `2F315CB076E17FBF8BF12BC863CFC7DA1008A8AE573CFE312D92A1ED7E9B7AFC`。
+- 免安装目录：`release/win-unpacked/StudyFlow AI.exe`，250,873,856 字节；`app.asar` 已确认包含“已标记争议”“7 天示例学习档案”“根据本节讲义出 3 道巩固题”等 V1.2.1 文案与线上代理地址。
+- 桌面快捷方式 `StudyFlow AI.lnk` 已重建，指向新免安装目录并沿用应用内嵌图标。
+- 打包时使用仓库内 Electron Node 运行时，并设置 `ELECTRON_NO_ASAR=1` 规避 asar 运行时对 electron-builder 打包的干扰；`release/` 仍未纳入 Git。
 
 

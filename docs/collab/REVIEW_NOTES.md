@@ -1,38 +1,28 @@
-# 架构顾问阶段审查记录（REVIEW_NOTES）
+# V1.1 阶段只读代码审查记录（REVIEW_NOTES）
 
-> 严格遵守比赛合规红线：全部阶段所有审查均为完全只读检查，未直接修改仓库任何业务代码与工程文件。
-
----
-
-## 第 7.1 阶段 + 云端代理部署终审封板记录（2026-12-13）
-
-- 审查对象：`main` 分支提交 `7a8e17c`（含前置 `7f9fac1` 服务端安全代理 + `e58caeb` Cloudflare Pages 正式线上部署 + 第 7.1 阶段 Nano Banana 视觉素材升级与重打安装包）
-- 线上正式体验地址：`https://studyflow-ai-9k4.pages.dev`
-- 总体结论：**全部终审通过、正式封板可参赛交付！（0 Error / 0 Warning / 0 凭据泄露 / 0 排版违规）**
-
-### 1. 对 TRAE 两项执行反馈的专业评估
-
-1. **`electron-builder.yml` 由 `signAndEditExecutable: false` 改为 `signExecutable: false`**：**不仅无负面影响，而是关键正向修复**。原配置会连带跳过 rcedit 写入可执行文件图标与元数据，改为只跳过代码签名后，全新抗锯齿圆角品牌图标得以正确写入 `.exe` 与快捷方式，显著提升桌面端展出观感。
-2. **使用仓库内 Electron 自带 Node 运行时（`ELECTRON_RUN_AS_NODE=1`）执行等价 `tsc -b` / `oxlint` / `vite build` / `electron-builder`**：**完全不影响产物质量与展出效果**，运行的仍是同一套项目依赖且全项零报错；只需作者人工双击打开桌面程序或访问线上地址 `https://studyflow-ai-9k4.pages.dev` 目视复核新封面并顺手截取高清成品图即可。
-
-### 2. 终审核对清单
-
-| 检查项 | 结果 | 实查依据 |
-| --- | --- | --- |
-| 8 个 Nano Banana 素材文件与业务引用 | 全部通过 | `build/icon.png`、`public/logo.png`、`public/icon-192/512.png`、`public/assets/cover-{finance,math,english}.jpg`、`empty-study.jpg` 全部到位；`src/`、`index.html`、`sw.js` 零旧 SVG 业务引用残留，`SHELL_CACHE` 已升至 `studyflow-shell-v2` |
-| Windows 安装包实查与公共通道注入 | 通过 | 本机实查 `release/StudyFlow-AI-Setup-1.0.0.exe`（128,094,134 字节，约 122.2 MB，2026-12-13 17:22:33 生成），内置公共代理地址 `studyflow-ai-9k4.pages.dev`，图标写入已开启且安装包未误入 Git |
-| 服务端安全代理与三层调用 | 通过 | `functions/api/ai-proxy.ts`（Cloudflare Pages）与 `api/ai-proxy.ts`（备选）全从平台环境变量读取密钥，具备白名单、限流（文本 8/日、识图 3/日）、通行码与熔断保护，代码内 0 硬编码密钥 |
-| 合规文档与展示帖 | 通过 | `PROJECT_NOTES.md` 与 `README.md` 已如实披露 Nano Banana AI 生成静态素材来源与“不拼装可交互 UI”红线；`docs/COMPETITION_POST.md` 第 59 行已修正为 `app://`，并补齐线上正式地址 |
-| 全仓安全与排版扫描 | 全绿零命中 | 覆盖 `src/`、`electron/`、`functions/`、`api/` 与全部 Markdown：0 硬编码 Key/JWT、`.env` 仅跟踪 `.env.example`、0 `pdfjs-dist`、0 直角引号，`tsc -b` / `oxlint` 0 error & 0 warning |
+- 审查时间：2026-12-13
+- 审查对象：`e79e04f`（`feat(v1.1): 五态无约分掌握度、全场景防丢题与幂等计分、四态首页与专注答题`）
+- 审查方式：只读核对 `docs/collab/TRAE_REPORT.md`、`src/lib/mastery.ts`、`src/lib/diagnostic.ts`、`src/lib/snapshot.ts`、`src/lib/storage.ts`、`src/store/AppContext.tsx`、`src/components/layout/AppLayout.tsx`、`src/data/demo.ts`、`src/index.css` 及各业务页面，并执行全仓合规与文案扫描。
+- 总体结论：**验收通过（高质量交付，无阻塞问题；发现 5 处轻量微瑕疵，列入 V1.2 前置微修复项顺手清零）**。
 
 ---
 
-## 历史阶段审查归档（第 1~7 阶段）
+## 一、通过项核验
 
-- **第 7 阶段（`f0bd961`）**：PWA + Electron Windows 安装包 + 拆包清警告 + 全套参赛合规文档 — **终审通过**
-- **第 6 阶段（`c4d8ce4`）**：Supabase 云端账号跨端实时同步 + 离线 `.studyflow.json` 脱敏导入导出 — **验收通过**
-- **第 5 阶段（`ba5205c`）**：出题考考我 + 原生 HTML5 Canvas 触屏笔防误触手写画板与逐行批改 — **验收通过**
-- **第 4 阶段（`a58f024`）**：错题试卷分析（IndexedDB + Qwen-VL/Mock）+ 课堂字幕与公式速查卡 — **验收通过**
-- **第 3 阶段（`b87ee1b`）**：动态排课引擎 + 每日打卡反哺掌握度 + 学习概览联动 — **验收通过**
-- **第 2 阶段（`d860f73`）**：三大学科完整大纲 + 本/研年级调研 + 已学进度点选 + DeepSeek 5 题定向摸底 — **验收通过**
-- **第 1 阶段（`3ed9946`）**：极简应用骨架 + 双模型配置 + 游客与多账号本地加密存储 — **验收通过**
+1. **基线备份与范围纪律**：远端标签 `v1.0-stable` 已正确指向 `b4ad4b8`；未提前越界实现 V1.2 / V1.2.1 功能；未做全局深色模式；未引入 `pdfjs-dist`；未重打安装包。
+2. **五态无约分证据驱动掌握度模型**：`src/lib/mastery.ts` 完整实现质量分表（78/90/98、66/76.5/83、15/20/30）、0.78 近因衰减、窗口 8、五态硬门槛、`isStableMastered` 跨天徽章、`computeReviewUrgency` 独立紧迫度、`computeOverallMastery` 仅统计有效结论；`src/lib/diagnostic.ts` 已彻底删除“未抽中按正确率估算 50~80 分”逻辑；26 项边界断言实测通过。
+3. **全场景防丢题与幂等计分**：`AppContext.tsx` 托管后台出题与摸底请求并含题目结构校验；`storage.ts` 按 `accountId + subjectKey` 隔离保存草稿与 `PendingAIJob`，重启自动调用 `recoverInterruptedJobs()`；手写图走 IndexedDB `mediaDb.ts`（`HandwritingPad` 同步支持 `initialImage` 还原）；`recordAttempt` 双层 `attemptId` 幂等去重；放弃/重出具备二次确认；最近 10 组历史练习支持离线零额度回看；`snapshot.ts` 已同步 `attempts` 与 `quizHistory` 且严守 API Key 零上云。
+4. **首页四态、排版去黑话与专注答题**：首页移除公式预览卡与重复问候，按真实数据切换四态主任务卡；字号与 `--color-text-muted / subtle` 深化到位并加入三学科克制辅色；`AppLayout.tsx` 正确对 `<main>` 绑定 ref 实现切页回顶并在离开 `/quiz` 时自动退出专注模式；错题灯箱支持按钮与滚轮缩放；专注答题模式含暖米白护眼纸底（`#FAF8F3`）。
+5. **工程质量与安全红线**：`tsc -b` 0 error、`oxlint` 0 error & 0 warning、`vite build` 无 >500 kB 告警（最大 chunk 325.78 kB）；全仓 0 直角引号、0 硬编码 API Key。
+
+---
+
+## 二、发现的 5 处轻量微瑕疵（纳入 V1.2 前置微修复项）
+
+1. **`src/lib/mastery.ts`（L266~272）**：`recomputeKnowledgeNodes` 中 `const nextReviewAt = node.nextReviewAt ?? (...)` 在节点已有过期旧 `nextReviewAt` 时，即使学生刚完成新复习作答也不会刷新 `nextReviewAt`，导致 `computeReviewUrgency` 仍可能判为 `urgent`。应改为有有效作答证据时，始终依据最新 `lastActivityAt + reviewIntervalDays(evaluation.level)` 刷新 `nextReviewAt`（若外部传入更晚的未来计划日期再取更晚者）。
+2. **`src/store/AppContext.tsx`（L530）与 `src/data/demo.ts`**：
+   - `recordAttempt` 的 `setStudyStore` 分支中，若 `current.knowledgeByKey[key]` 已存在，需同样将 `attempt.knowledgeId` 标为 `isLearned: true`；
+   - 游客模式下 `getDemoMastery` 生成的演示证据未持久化进 `studyStore['guest'].attempts`，游客答 1 题可能导致原本演示的熟练节点证据骤降回 1。建议在 `src/data/demo.ts` 导出 `getDemoAttempts`，游客首次写入该学科作答时自动合并演示证据作为基线。
+3. **`src/lib/mastery.ts`（L139~144）**：`evaluating` 分支内 `if (lastTwoWrong)` 因 `isWeak` 优先级更高而不可达；建议改为当 `evidenceCount === 1 && !sortedDesc[0].correct` 时给出温和依据“初测遇阻（已测 1/3 次），建议再练 1 题确认”。
+4. **两处残留旧技术文案**：`src/pages/DailyPlan.tsx` L262 仍提及“设置与模型配置”“Base URL、API Key”，`src/pages/QuizMe.tsx` L416 仍提及“已填 Key”，改为面向学生的“AI 服务设置 / 个人 AI 服务”。
+5. **`src/pages/Settings.tsx`（L550）**：在折叠的“高级设置”标题旁补充一句轻提示“普通学习无需修改”，进一步降低普通大学生认知负担。

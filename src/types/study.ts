@@ -1,0 +1,287 @@
+/**
+ * 极简 AI 学习助手 · 核心闭环数据结构契约
+ * 所有模块共用同一真相源，定义于 src/types/study.ts
+ * 严格遵循 AGENTS.md 第 4 节。
+ */
+
+/* ===================== 枚举与基础类型 ===================== */
+
+/** 学段与年级：仅限本科大一~大四 / 研究生研一~研三（强制枚举） */
+export type GradeLevel =
+  | 'undergrad_1'
+  | 'undergrad_2'
+  | 'undergrad_3'
+  | 'undergrad_4'
+  | 'grad_1'
+  | 'grad_2'
+  | 'grad_3'
+
+export const GRADE_LABELS: Record<GradeLevel, string> = {
+  undergrad_1: '本科 大一',
+  undergrad_2: '本科 大二',
+  undergrad_3: '本科 大三',
+  undergrad_4: '本科 大四',
+  grad_1: '研究生 研一',
+  grad_2: '研究生 研二',
+  grad_3: '研究生 研三',
+}
+
+/** 三大固定内置学科 */
+export type SubjectId = 'finance' | 'advanced_math' | 'english'
+
+export const SUBJECT_LABELS: Record<SubjectId, string> = {
+  finance: '金融学',
+  advanced_math: '高等数学',
+  english: '英语',
+}
+
+/** 英语子方向：四六级 CET-4/6 与雅思 IELTS */
+export type EnglishDirection = 'cet4' | 'cet6' | 'ielts'
+
+export const ENGLISH_DIRECTION_LABELS: Record<EnglishDirection, string> = {
+  cet4: '大学英语四级 CET-4',
+  cet6: '大学英语六级 CET-6',
+  ielts: '雅思 IELTS',
+}
+
+/** 目标程度 */
+export type GoalLevel = 'pass' | 'proficient' | 'master'
+
+export const GOAL_LABELS: Record<GoalLevel, string> = {
+  pass: '通过 / 及格',
+  proficient: '熟练掌握',
+  master: '精通 / 冲高分',
+}
+
+/** 单个模型的 OpenAI 兼容配置 */
+export interface ModelConfig {
+  /** 服务商展示名 */
+  provider: string
+  /** OpenAI 兼容 Base URL，需含 /v1 */
+  baseUrl: string
+  /** 模型名 */
+  model: string
+  /** 本地加密后的 API Key（密文，非明文） */
+  encryptedApiKey: string
+  /** 是否启用 */
+  enabled: boolean
+}
+
+/** 双模型配置：文本推理 DeepSeek + 多模态视觉 Qwen-VL */
+export interface AIConfig {
+  deepseek: ModelConfig
+  qwenVision: ModelConfig
+  /** 视觉模型是否强制走本地模拟演示模式（未填 Key 时自动为 true） */
+  qwenVisionDemoMode: boolean
+}
+
+/* ===================== 账号档案 ===================== */
+
+export interface AccountProfile {
+  id: string
+  nickname: string
+  /** 是否游客体验模式 */
+  isGuest: boolean
+  /** 学段与年级 */
+  grade: GradeLevel
+  /** 本地加密存储的双模型配置 */
+  aiConfig: AIConfig
+  createdAt: string
+  updatedAt: string
+}
+
+/* ===================== 学科大纲与知识点 ===================== */
+
+/** 知识点节点 */
+export interface KnowledgeNode {
+  id: string
+  subjectId: SubjectId
+  chapterId: string
+  name: string
+  /** 是否已学（依据 LearningProgress 派生，可被覆盖） */
+  isLearned: boolean
+  /** 掌握度 0-100 */
+  masteryScore: number
+  /** 是否薄弱 */
+  isWeak: boolean
+  /** 最近练习时间（ISO） */
+  lastPracticedAt?: string
+  /** 下次建议复习时间（ISO） */
+  nextReviewAt?: string
+}
+
+/** 章节节点 */
+export interface ChapterNode {
+  id: string
+  subjectId: SubjectId
+  /** 章节序号，从 1 开始 */
+  order: number
+  title: string
+  /** 可选子方向（英语） */
+  direction?: EnglishDirection
+  /** 该章节下的知识点 */
+  knowledge: KnowledgeNode[]
+}
+
+/** 固定内置学科的完整有序教学大纲 */
+export interface SubjectCurriculum {
+  id: SubjectId
+  name: string
+  /** 学科简介 */
+  description: string
+  /** 英语学科可选子方向，其他学科为 undefined */
+  directions?: EnglishDirection[]
+  /** 有序章节列表 */
+  chapters: ChapterNode[]
+}
+
+/* ===================== 学习进度 ===================== */
+
+/**
+ * 用户在某学科总大纲中勾选的“当前已学到的章节节点”。
+ * 约定：当前选中章节及之前所有章节标记为 learned，之后为 unlearned。
+ */
+export interface LearningProgress {
+  subjectId: SubjectId
+  /** 英语学科的子方向 */
+  direction?: EnglishDirection
+  /** 当前已学到的章节 id */
+  currentChapterId: string | null
+  /** 账号 id */
+  accountId: string
+  updatedAt: string
+}
+
+/* ===================== 摸底诊断 ===================== */
+
+export interface DiagnosticQuestion {
+  id: string
+  /** 题干（可含 LaTeX 公式） */
+  stem: string
+  /** 关联知识点 id */
+  knowledgeId: string
+  /** 学生作答 */
+  answer: string
+  /** 是否正确 */
+  correct: boolean
+  /** 标准答案 */
+  referenceAnswer: string
+}
+
+export interface DiagnosticReport {
+  /** 整体掌握度 0-100 */
+  overallScore: number
+  /** 各知识点掌握度 {knowledgeId: score} */
+  knowledgeScores: Record<string, number>
+  /** 薄弱知识点 id 列表 */
+  weakKnowledgeIds: string[]
+  /** 文字评估 */
+  summary: string
+}
+
+export interface DiagnosticSurvey {
+  grade: GradeLevel
+  subjectId: SubjectId
+  direction?: EnglishDirection
+  currentChapterId: string | null
+  /** 学习目标 */
+  goal: GoalLevel
+  /** 每日可用分钟数（摸底时预填） */
+  dailyMinutes: number
+}
+
+export interface DiagnosticResult {
+  id: string
+  accountId: string
+  survey: DiagnosticSurvey
+  /** 5 道摸底题 */
+  questions: DiagnosticQuestion[]
+  report: DiagnosticReport
+  createdAt: string
+}
+
+/* ===================== 学习计划 ===================== */
+
+export type TaskType = 'review' | 'new_chapter' | 'practice'
+
+export interface StudyTask {
+  id: string
+  /** 第几天，从 1 开始 */
+  dayIndex: number
+  type: TaskType
+  title: string
+  /** 关联章节 id */
+  chapterId?: string
+  /** 关联知识点 id */
+  knowledgeId?: string
+  /** 计划时长（分钟） */
+  minutes: number
+  /** 是否已打卡完成 */
+  completed: boolean
+}
+
+export interface StudyPlan {
+  id: string
+  accountId: string
+  subjectId: SubjectId
+  direction?: EnglishDirection
+  totalDays: number
+  dailyMinutes: number
+  goal: GoalLevel
+  tasks: StudyTask[]
+  createdAt: string
+}
+
+/* ===================== 错题记录 ===================== */
+
+export type MistakeReviewStatus = 'pending' | 'reviewing' | 'mastered'
+
+export interface MistakeRecord {
+  id: string
+  accountId: string
+  subjectId: SubjectId
+  /** 原图 / 手写图 DataURL */
+  imageDataUrl: string
+  /** 识别出的 LaTeX 题干 */
+  recognizedLatex: string
+  /** 错因诊断 */
+  errorDiagnosis: string
+  /** 标准解析 */
+  standardSolution: string
+  /** 关联知识点 id 列表 */
+  knowledgeIds: string[]
+  /** 是否来自视觉演示模式 */
+  isDemo: boolean
+  reviewStatus: MistakeReviewStatus
+  createdAt: string
+}
+
+/* ===================== 课堂笔记 ===================== */
+
+export interface LectureNote {
+  id: string
+  accountId: string
+  subjectId: SubjectId
+  /** 来源：字幕 / 讲义 / 音频文本 */
+  source: string
+  /** 原始文本 */
+  rawText: string
+  /** 核心知识大纲 */
+  outline: string[]
+  /** 重要公式速查卡片（LaTeX 数组） */
+  formulaCards: string[]
+  /** 高频考点 */
+  highFreqPoints: string[]
+  /** 关联学科章节 id */
+  chapterId?: string
+  createdAt: string
+}
+
+/* ===================== 本地账号存储 ===================== */
+
+/** 存于 localStorage 的全部账号档案 */
+export interface AccountStore {
+  /** 当前激活账号 id */
+  activeAccountId: string
+  accounts: AccountProfile[]
+}

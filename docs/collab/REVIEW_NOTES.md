@@ -4,49 +4,59 @@
 
 ---
 
-## 第 5 阶段审查记录（2026-12-13）
+## 第 6 阶段审查记录（2026-12-13）
 
-- 审查对象：`main` 分支提交 `ba5205c`（模块 5：出题考考我 + 原生 HTML5 Canvas 触屏笔防误触手写画板与逐行批改）
-- 总体结论：**高质量验收通过（2 项前置微修全部落实，原生触屏笔画板与逐行批改闭环极佳，全仓安全与排版零违规；仅 1 处极小手机端默认体验细节并入第 6 阶段前置微修）**
+- 审查对象：`main` 分支提交 `c4d8ce4`（模块 6：画板微修 + Supabase 云端账号跨端实时同步 + 离线 `.studyflow.json` 备份迁移）
+- 总体结论：**高质量一次性验收通过（无阻塞缺陷，核心安全脱敏红线、RLS 策略与零配置降级全部高标准达标，直接进入最终收官第 7 阶段）**
 
 ### 1. 核对结果汇总
 
 | 检查项 | 结果 | 核对依据 |
 | --- | --- | --- |
-| 第 4 阶段 2 项前置微修 | 全部通过 | `aiClient.ts:619,731` 反斜杠转义示例已统一修正为 `（如 \int 应写为 \\int）`；`AppContext.tsx:543-568` 已通过 `masteredDeltas` 按节点精确记录并对称回退，彻底消除封顶截断多扣分 |
-| 原生触屏笔防误触画板 | 通过 | `HandwritingPad.tsx` 零第三方绘图库，采用原生 HTML5 Canvas + Pointer Events + `touch-action: none` + `setPointerCapture` + `getCoalescedEvents()` + DPR 缩放 + `ResizeObserver` 矢量重绘 + 独立离屏 `inkLayer` 合成纯白高对比 PNG，支持压感粗细、防误触、三色墨水、橡皮擦、撤销重做、三种底纸与一键示例手写推导 |
-| 自适应出题与逐行批改 | 通过 | `aiClient.ts` 统一收口 `generateAdaptiveQuiz`、`gradeHandwritingAnswer`（Qwen-VL + 强匹配逐行 Mock）、`gradeTextSubjectiveAnswer`；`module5Demo.ts` 覆盖金融学/高数/英语三子方向与三档难度 |
-| 闭环联动 | 通过 | `applyQuizOutcome` 实现答对 `+4`（封顶 95）/ 答错 `-6`（保底 15）；答错一键收入错题本传 `skipPenalty: true` 归档手写 PNG 到 IndexedDB 且不二次扣分 |
-| 安全、排版与构建 | 通过 | 全仓 0 硬编码 Key、0 散落 `fetch`、0 PDF 残留、0 直角引号、0 KaTeX 双反斜杠瑕疵；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
+| 第 5 阶段前置微修 | 通过 | `HandwritingPad.tsx:189` 默认 `penOnly = false`，保留触屏笔自动检测开启防误触逻辑，实现三端开箱友好 |
+| SQL 建表与 RLS 策略 | 通过 | `docs/supabase_schema.sql` 单表 `public.user_study_snapshots` + `enable row level security` + 3 条 `auth.uid() = user_id` 策略，与 `STAGE_6_CLOUD_SYNC.md` 完全一致 |
+| API Key 绝对脱敏与恢复保 Key | 通过 | `src/lib/snapshot.ts` 双保险机制：白名单 `toPreference` + 递归 `stripSecrets` 剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl`；恢复端 `mergeAiPreferencesKeepKeys` 原样保留本机两个加密 Key；`restoreThumbnailsToMediaDb` 不覆盖本机高清原图 |
+| 零配置优雅降级与防死循环同步 | 通过 | `src/lib/supabase.ts` 未配置返回 `null` 零报错、按签名缓存单例；`AppContext.tsx` 采用 `isApplyingCloudRef` + `syncingRef` + 1500ms 防抖避免循环推送，登录不污染游客账号，退出不删本地数据 |
+| 离线备份与规范同步 | 通过 | 设置页内置 `.studyflow.json` 导出/导入与中文校验；根目录 `AGENTS.md` 与 `PROJECT_NOTES.md` 已同步升级为 7 阶段并登记 `@supabase/supabase-js`（MIT） |
+| 安全、排版与构建 | 通过 | `.env` 仅跟踪空占位 `.env.example`，全仓 0 硬编码 API Key/JWT/Supabase URL、0 散落 `fetch`、0 PDF 残留、0 直角引号；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
 
-### 2. 检出的 1 处极小体验优化（列入第 6 阶段前置微修）
+### 2. 留待第 7 阶段统一收官的工程项（无第 6 阶段新增瑕疵）
 
-- **手机纯手指开箱书写默认友好**：`src/components/HandwritingPad.tsx:189` 当前默认 `penOnly = true`。在电脑鼠标与 iPad 触屏笔下体验极佳，但若评委首次在无手写笔的手机浏览器直接用手指试画，容易误以为划不出墨。建议默认 `penOnly = false`，保持首次侦测到真实 `pointerType === 'pen'` 时自动切为 `true` 并点亮“已识别触屏笔 · 防误触已开启”徽章，实现手机手指开箱即画 + 平板触屏笔落笔自动防误触 + 电脑鼠标畅通无阻的三端通杀。
+1. Electron `file://` 协议下的路由自适应（`HashRouter` / `BrowserRouter`）与相对资源路径 `base: './'`；
+2. Vite `manualChunks` 拆包消除 KaTeX `>500 kB` 体积提示；
+3. 清零历史遗留的 2 条 `oxlint` warning（`Settings.tsx` 状态同步与 `AppContext.tsx` Fast Refresh），实现终版 0 error & 0 warning。
+
+---
+
+## 第 5 阶段审查记录（2026-12-13）
+
+- 审查对象：`main` 分支提交 `ba5205c`（模块 5：出题考考我 + 原生触屏笔防误触手写画板与逐行批改）
+- 总体结论：**验收通过**（画板默认 `penOnly = false` 已在 `c4d8ce4` 中完成）。
 
 ---
 
 ## 第 4 阶段审查记录（2026-12-13）
 
 - 审查对象：`main` 分支提交 `a58f024`（模块 4：错题试卷分析与课堂总结闭环）
-- 总体结论：**验收通过**（2 处微修已在 `ba5205c` 中全部修补完成）。
+- 总体结论：**验收通过**（2 处微修已在 `ba5205c` 中完成）。
 
 ---
 
 ## 第 3 阶段审查记录（2026-12-13）
 
 - 审查对象：`main` 分支提交 `b87ee1b`（模块 3：动态排课与学习概览联动）
-- 总体结论：**验收通过**（新课进度同步小补强已在 `a58f024` 中完成）。
+- 总体结论：**验收通过**（新课进度同步补强已在 `a58f024` 中完成）。
 
 ---
 
 ## 第 2 阶段审查记录（2026-12-13）
 
 - 审查对象：`main` 分支提交 `d860f73`（模块 2：三大学科摸底诊断闭环 + 5 项前置修复）
-- 总体结论：**验收通过**（3 处体验细节已在 `b87ee1b` 中修补完成）。
+- 总体结论：**验收通过**（3 处体验细节已在 `b87ee1b` 中完成）。
 
 ---
 
 ## 第 1 阶段审查记录（2026-12-13）
 
 - 审查对象：`main` 分支第 1 阶段交付（模块 1：极简应用骨架与双模型配置）
-- 总体结论：**验收通过**（5 项轻度瑕疵已在 `d860f73` 中修补完成）。
+- 总体结论：**验收通过**（5 项轻度瑕疵已在 `d860f73` 中完成）。

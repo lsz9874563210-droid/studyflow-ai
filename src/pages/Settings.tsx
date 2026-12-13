@@ -16,9 +16,11 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  MonitorSmartphone,
   RefreshCw,
   Save,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Upload,
   UserPlus,
@@ -29,8 +31,9 @@ import { MathText } from '@/components/Math'
 import { encryptApiKey, decryptApiKey } from '@/lib/crypto'
 import { isModelConfigured } from '@/data/defaults'
 import { getSupabaseRuntimeConfig, saveSupabaseRuntimeConfig } from '@/lib/supabase'
+import { usePwaInstall } from '@/lib/pwa'
 import { formatSyncLabel } from '@/services/cloudSync'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import {
   mockVisionAnalysis,
   testDeepSeek,
@@ -50,6 +53,12 @@ const GRADE_OPTIONS: GradeLevel[] = [
 ]
 
 export function Settings() {
+  const { activeAccount } = useApp()
+  // 以 key 在切换账号时重建整个设置表单，天然重置输入状态，避免在 effect 内同步 setState
+  return <SettingsPanel key={activeAccount.id} />
+}
+
+function SettingsPanel() {
   const {
     activeAccount,
     updateActiveAIConfig,
@@ -69,6 +78,7 @@ export function Settings() {
   } = useApp()
   const ai = activeAccount.aiConfig
   const [searchParams] = useSearchParams()
+  const pwa = usePwaInstall()
 
   // DeepSeek 表单
   const [dsBase, setDsBase] = useState(ai.deepseek.baseUrl)
@@ -124,30 +134,6 @@ export function Settings() {
       }, 80)
     }
   }, [searchParams])
-
-  // 切换账号时同步表单
-  useEffect(() => {
-    setDsBase(ai.deepseek.baseUrl)
-    setDsModel(ai.deepseek.model)
-    setDsKey(decryptApiKey(ai.deepseek.encryptedApiKey))
-    setDsEnabled(ai.deepseek.enabled)
-    setDsTest(IDLE)
-    setDsSaved(false)
-
-    setQwBase(ai.qwenVision.baseUrl)
-    setQwModel(ai.qwenVision.model)
-    setQwKey(decryptApiKey(ai.qwenVision.encryptedApiKey))
-    setQwEnabled(ai.qwenVision.enabled)
-    setQwDemo(ai.qwenVisionDemoMode || !isModelConfigured(ai.qwenVision))
-    setQwTest(IDLE)
-    setQwSaved(false)
-    setMockOutput(null)
-
-    setNickname(activeAccount.nickname)
-    setGrade(activeAccount.grade)
-    setProfileSaved(false)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAccount.id])
 
   function nextAIConfig(deep: ModelConfig, vision: ModelConfig, demo: boolean): AIConfig {
     return { deepseek: deep, qwenVision: vision, qwenVisionDemoMode: demo }
@@ -870,6 +856,67 @@ export function Settings() {
             <span>{backupError}</span>
           </div>
         )}
+      </section>
+
+      {/* 多端安装与桌面版 */}
+      <section className="card">
+        <div className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <MonitorSmartphone size={17} />
+          </div>
+          <div>
+            <h3 className="font-semibold text-text">多端安装与桌面版</h3>
+            <p className="text-xs text-text-muted">
+              手机 / 平板可添加到主屏幕全屏使用，电脑可安装 Windows 桌面客户端
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 rounded-md border border-border p-4 text-sm">
+          {pwa.desktop ? (
+            <div className="flex items-start gap-2">
+              <MonitorSmartphone size={16} className="mt-0.5 shrink-0 text-success" />
+              <div>
+                <div className="font-medium text-text">当前运行在 StudyFlow AI 桌面客户端</div>
+                <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
+                  触屏笔、离线本地存储与全部学习闭环功能均可在桌面端使用。
+                </p>
+              </div>
+            </div>
+          ) : pwa.installed ? (
+            <div className="flex items-start gap-2">
+              <Check size={16} className="mt-0.5 shrink-0 text-success" />
+              <div>
+                <div className="font-medium text-text">已安装到当前设备</div>
+                <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
+                  当前以独立窗口运行，断网时仍可打开已缓存的应用界面。
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-start gap-2">
+                <Smartphone size={16} className="mt-0.5 shrink-0 text-accent" />
+                <p className="text-xs leading-relaxed text-text-muted">
+                  {pwa.canInstall
+                    ? '当前浏览器支持一键安装，安装后可从桌面或主屏幕直接全屏打开。'
+                    : pwa.iosSafari
+                      ? '在 Safari 底部点击分享按钮，选择“添加到主屏幕”即可全屏使用。'
+                      : '可通过浏览器地址栏或菜单中的“安装应用 / 添加到主屏幕”，把本应用固定到桌面。'}
+                </p>
+              </div>
+              {pwa.canInstall && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => void pwa.promptInstall()}
+                >
+                  <Download size={15} /> 安装到主屏幕 / 桌面（PWA）
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* 安全说明 */}

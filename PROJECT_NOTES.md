@@ -252,6 +252,66 @@
 
 ---
 
+### 2026-12-13 · 第 7 阶段（收官）：PWA 多端安装 + Electron Windows 安装包 + 拆包清警告 + 极简视觉素材 + 全套参赛合规文档
+
+**阶段目标**
+- 工程收尾：版本升级 1.0.0，Electron `file://` 场景路由自适应，相对资源路径，按依赖拆包消除主包体积告警，清零全部 lint 警告。
+- 补齐极简品牌素材：Logo、多端应用图标（PWA 192 / 512 与 electron-builder 图标）、三大学科封面微插画与空状态插画。
+- PWA：manifest、离线 App Shell Service Worker、安装引导卡片；模型接口与同步接口一律 Network-Only。
+- Electron 桌面客户端与 Windows NSIS 安装包，实际产出 `.exe` 并做冒烟验证。
+- 交付 README、PROJECT_NOTES 终版与大赛作品展示帖初稿。
+
+**完成内容**
+
+1. **工程收尾**
+   - `package.json`：`version` 升级为 `1.0.0`，新增 `description`、`author`、`main: electron/main.cjs`，并新增脚本 `icons / electron:dev / electron:build:dir / electron:build:win`。
+   - `src/main.tsx`：按协议自适应路由——`http:` / `https:` 使用 `BrowserRouter`，其余（Electron 本地协议）使用 `HashRouter`，双击打开与刷新均不 404、不白屏。
+   - `vite.config.ts`：`base: './'`，`build.rollupOptions.output.manualChunks` 采用函数形式，将 `katex`、`@supabase`、`lucide-react`、React 系列分别拆为 `vendor-katex / vendor-supabase / vendor-icons / vendor-react`，其余进 `vendor`。
+   - `index.html`：图标与 manifest 改相对路径，补齐 `apple-touch-icon`、`manifest`、移动端全屏与状态栏元标签。
+   - 清零 2 条历史 lint 警告：`Settings.tsx` 改为 `Settings` + `SettingsPanel key={activeAccount.id}`，用组件重建代替 effect 内同步 `setState`；`AppContext.tsx` 拆出 `src/store/appContext.ts` 承载 Context 实例、`AppContextValue` 与 `useApp`，Provider 文件只导出组件，Fast Refresh 警告消除。
+
+2. **极简视觉素材**
+   - `public/logo.svg` 与 `public/favicon.svg`：靛蓝圆角底 + 白色双页书卷，矢量无依赖。
+   - 新增零依赖图标生成脚本 `scripts/generate-icons.mjs`：以 4 倍超采样按几何图形绘制，直接用 Node 内置 `zlib` 编码 PNG，产出 `public/icon-512.png`、`public/icon-192.png` 与 `build/icon.png`（512×512，供 electron-builder 转换 `.ico`）。
+   - `public/assets/cover-finance.svg`（折线、柱状与货币线条）、`cover-math.svg`（积分号、坐标系与曲线）、`cover-english.svg`（书页与对话气泡）、`empty-study.svg`（书本与钢笔空状态）。
+   - 接入方式保持克制：学科卡片顶部浅色横幅微装饰；`Overview` 未摸底引导、`DailyPlan` 未排课、`Mistakes` 无错题的空状态展示插画；侧边栏与移动端顶栏展示 Logo，均不替代任何可交互 UI。
+
+3. **PWA**
+   - `public/manifest.webmanifest`：`StudyFlow AI · 智学伴`、`standalone`、`start_url` / `scope` 为 `./`、白底白主题色、192 / 512 图标 `any maskable`。
+   - `public/sw.js`：安装时预缓存 App Shell（首页、manifest、logo、图标）；导航请求 Network-First 并回退缓存 `index.html`；同源静态资源 Stale-While-Revalidate；**跨域请求（DeepSeek / DashScope / Supabase）直接放行 Network-Only，绝不缓存**；版本化缓存目录，激活时清理旧缓存。
+   - `src/lib/pwa.ts`：`registerServiceWorker` 仅在 `http(s)` 且非 Electron 环境注册；`beforeinstallprompt` 捕获与订阅、`promptPwaInstall`、`isStandalone`、`isDesktopApp`、iOS Safari 识别，并提供 `usePwaInstall` 供设置页使用。
+   - `Settings` 新增“多端安装与桌面版”卡片：可安装时给出一键安装按钮；iOS Safari 给出“分享 → 添加到主屏幕”引导；已安装或桌面端展示对应状态说明。
+
+4. **Electron 桌面端与 Windows 安装包**
+   - 安装 `electron` 45.7.0 与 `electron-builder` 26.18.0（均 MIT）。
+   - `electron/main.cjs`（CommonJS）：单实例锁；`1280×820`、最小 `920×620`、白底、`autoHideMenuBar`；`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；`setWindowOpenHandler` 仅放行 http(s) 交给系统浏览器。
+   - **防白屏关键处理**：最初用 `loadFile` + `file://` 加载构建产物时实测为白屏（`file://` 下 ES Module 被按不透明源处理），改为注册特权协议 `app://`（`standard + secure + supportFetchAPI`），由 `protocol.handle` 经 `net.fetch` 读取 `dist` 内静态文件，并做目录穿越防护，最终 `loadURL('app://studyflow/index.html')`。
+   - `electron/preload.cjs`：`contextBridge` 仅暴露 `{ isElectron: true, platform }`；`src/types/global.d.ts` 声明 `window.studyflowDesktop` 类型。
+   - `electron-builder.yml`：`appId com.studyflow.ai`、`asar`、输出 `release`、`files` 仅含 `dist / electron / package.json`、`win.target nsis x64`、`signAndEditExecutable: false`、`nsis` 非一键安装且允许改目录、安装包名 `StudyFlow-AI-Setup-${version}.exe`。
+   - `.gitignore` 追加 `release/` 与 `dist-electron/`，安装包不入库。
+   - `scripts/electron-dev.mjs`：先拉起 Vite 开发服并轮询就绪，再以 `VITE_DEV_SERVER_URL` 启动 Electron，退出时同步收尾。
+
+5. **合规文档**
+   - 新增根目录 `README.md`：参赛信息、7 步闭环全景、模块功能表、评委 3 分钟免登录体验路线、开发 / PWA / Electron 构建命令、环境变量与云同步、安全声明、目录结构与开源协议。
+   - 新增大赛作品展示帖初稿 `docs/COMPETITION_POST.md`：标题备选、真实痛点、作品亮点、60 秒路演剧本、技术架构与安全设计、截图与视频占位。
+   - 本文件追加第 7 阶段记录并核齐依赖、素材与进度。
+
+**解决的关键问题**
+- **Electron 白屏**：`file://` 加载 Vite 产物时页面 DOM 为空。经 CDP 实测确认渲染进程未获得脚本，改用 `app://` 自定义协议后，打包端 `document.getElementById('root').innerHTML.length` 为 25449，六个路由标题与正文全部正常。
+- **打包进程被外部终止的假象**：从工具命令行前台启动的进程会随命令结束被一起回收，误判为“启动即崩溃”。改用 WMI `Win32_Process.Create` 分离启动后，确认进程与窗口稳定存在。
+- **截图纯白与真实渲染不一致**：本机屏幕抓取对 Electron 合成层取样为白，改用 Chrome DevTools 协议读取 DOM 文本作为验收依据，避免误判。
+- **主包体积告警**：拆包后主包 259.38 kB、KaTeX 259.03 kB、Supabase 212.94 kB、React 247.46 kB、图标 26.46 kB，均低于 500 kB 告警阈值。
+- **Fast Refresh 与 set-state-in-effect 警告**：通过拆分 Context 与非组件导出、以 `key` 重建表单组件，从结构上消除，而非抑制规则。
+
+**自检结果**
+- `npm run build`：TypeScript 与 Vite 生产构建零错误，零 chunk 体积告警。
+- `npm run lint`：`Found 0 warnings and 0 errors`。
+- PWA 与素材实测（`npm run preview` + 浏览器）：`/`、`/manifest.webmanifest`、`/logo.svg` 均返回 200；学科页三张封面插画与侧栏 Logo 正常渲染，控制台无报错、无 404。
+- Electron 打包实测：`npm run electron:build:win` 成功产出 `release/StudyFlow-AI-Setup-1.0.0.exe`（约 121.3 MB），`release/win-unpacked/StudyFlow AI.exe` 启动后经 CDP 巡检 `#/overview`、`#/subject`、`#/plan`、`#/mistakes`、`#/quiz`、`#/settings` 六个哈希路由，标题与正文均正确渲染，无白屏、无 404。
+- 安全复查：`release/`、`dist-electron/`、`.env.local` 均未被 Git 跟踪；全仓无硬编码 API Key / Supabase 凭据；业务 `fetch` 仅存在于 `src/services/aiClient.ts` 统一层；无 `pdfjs-dist`；直角引号 0 处。
+
+---
+
 ## 二、第三方开源依赖清单
 
 > 版本为当前实际安装版本；开源协议以各包 `package.json` 声明为准。
@@ -275,6 +335,8 @@
 | vite | 8.4.2 | 构建与开发服务器 | MIT |
 | typescript | 7.0.2 | 类型检查 | Apache-2.0 |
 | oxlint | 1.97.0 | 代码 Lint（脚手架自带） | MIT |
+| electron | 45.7.0 | 桌面客户端运行时（主进程与渲染进程，仅开发与打包依赖） | MIT |
+| electron-builder | 26.18.0 | Windows NSIS 安装包构建工具 | MIT |
 
 ---
 
@@ -282,7 +344,10 @@
 
 1. **图标**：使用 `lucide-react`，图标遵循 ISC 协议，可自由商用。
 2. **字体**：界面系统字体栈（PingFang SC / Microsoft YaHei / Inter / system-ui），均为操作系统或开源字体；KaTeX 数学字体随 `katex` 包分发，遵循 MIT 协议。
-3. **AI 生成插画**：本阶段未使用任何 AI 生成图片或插画资源。
+3. **视觉素材（本项目原创）**：
+   - 品牌 Logo（`public/logo.svg`、`public/favicon.svg`）、三大学科封面微插画（`public/assets/cover-finance.svg`、`cover-math.svg`、`cover-english.svg`）与空状态插画（`public/assets/empty-study.svg`）均为本项目手写 SVG 线条图形，无第三方素材版权风险。
+   - 多端位图图标（`public/icon-192.png`、`public/icon-512.png`、`build/icon.png`）由仓库内 `scripts/generate-icons.mjs` 以几何图形程序化绘制并由 Node 内置 `zlib` 编码生成，不含外部图片资源，可随源码一并分发。
+   - 本阶段未引入任何 AI 生成图片或商业图库资源。
 4. **外部 AI 服务**：
    - 文本推理：DeepSeek（用户自带 API Key）。
    - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key；本阶段暂跳过充值，未填 Key 时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
@@ -300,7 +365,7 @@
 - [x] 模块 4：错题试卷分析与课堂总结
 - [x] 模块 5：出题考考我与平板触屏笔手写批改
 - [x] 模块 6：Supabase 免费云端账号与跨端同步 + 离线档案导入导出
-- [ ] 模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
+- [x] 模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
 
 ---
 
@@ -315,9 +380,17 @@
 | `step1-subjects.jpg` | 第 2 阶段：三大学科（金融学 / 高等数学 / 英语）选择 |
 | `step2-survey.jpg` | 第 2 阶段：本/研年级、目标程度、每日时长与痛点调研 |
 | `step3-progress.jpg` | 第 2 阶段：高等数学大纲勾选至第 4 章“不定积分”（21 个已学 / 22 个未学知识点） |
+| 待补（第 3~7 阶段） | 动态课表与打卡、错题识图与公式速查卡、触屏笔手写批改、云端同步、PWA 主屏幕安装、Windows 桌面客户端与安装包 |
 
-### 5.2 开发会话记录（交稿核对用）
+### 5.2 打包产物记录（不随 Git 提交）
+
+| 产物 | 路径 | 体积 |
+| --- | --- | --- |
+| Windows NSIS 安装包 | `release/StudyFlow-AI-Setup-1.0.0.exe` | 约 121.3 MB（127,174,427 字节） |
+| 免安装目录版 | `release/win-unpacked/StudyFlow AI.exe` | 随目录分发 |
+
+### 5.3 开发会话记录（交稿核对用）
 
 - 第 2 阶段 TRAE 会话 Session ID：`6b1e22bc42525207392c5205`
 - 对应提交：`d860f73`（模块 2 摸底诊断闭环 + 前置 5 项修复）
-- 第 2 阶段工作报告：`docs/collab/TRAE_REPORT.md`
+- 各阶段工作报告：`docs/collab/TRAE_REPORT.md`

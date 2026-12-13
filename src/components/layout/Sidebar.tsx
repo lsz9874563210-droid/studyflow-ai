@@ -1,14 +1,11 @@
 import { NavLink } from 'react-router-dom'
-import { GraduationCap } from 'lucide-react'
 import { MAIN_NAV, SETTINGS_NAV } from './navConfig'
 
 export function Sidebar() {
   return (
     <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface md:flex">
       <div className="flex items-center gap-2 px-5 py-5">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-white">
-          <GraduationCap size={20} />
-        </div>
+        <img src="./logo.svg" alt="StudyFlow AI" className="h-9 w-9 rounded-lg" />
         <div className="leading-tight">
           <div className="text-sm font-semibold text-text">StudyFlow AI</div>
           <div className="text-xs text-text-subtle">极简 AI 学习助手</div>

@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { MathText } from '@/components/Math'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import { generateDiagnosticQuiz } from '@/services/aiClient'
 import {
   buildDiagnosticReport,
@@ -58,6 +58,13 @@ const GRADE_GROUPS: { label: string; options: GradeLevel[] }[] = [
 ]
 
 const MINUTE_OPTIONS = [30, 60, 90, 120]
+
+/** 三大学科封面微插画（纯装饰，位于卡片顶部浅色横幅） */
+const SUBJECT_COVERS: Record<SubjectId, string> = {
+  finance: './assets/cover-finance.svg',
+  advanced_math: './assets/cover-math.svg',
+  english: './assets/cover-english.svg',
+}
 
 export function SubjectDiagnostic() {
   const {
@@ -316,10 +323,16 @@ export function SubjectDiagnostic() {
                 key={s.id}
                 type="button"
                 onClick={() => selectSubject(s.id)}
-                className={`card text-left transition-colors ${
+                className={`card overflow-hidden text-left transition-colors ${
                   subjectId === s.id ? 'border-accent ring-2 ring-accent-ring' : 'hover:border-border-strong'
                 }`}
               >
+                <img
+                  src={SUBJECT_COVERS[s.id]}
+                  alt=""
+                  aria-hidden="true"
+                  className="-mx-5 -mt-5 mb-3 h-16 w-[calc(100%+2.5rem)] object-cover"
+                />
                 <div className="flex items-center gap-2 text-text">
                   <BookOpen size={16} className="text-accent" />
                   <span className="font-medium">{s.name}</span>

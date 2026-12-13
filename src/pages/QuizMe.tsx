@@ -30,7 +30,7 @@ import {
   gradeHandwritingAnswer,
   gradeTextSubjectiveAnswer,
 } from '@/services/aiClient'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import {
   ENGLISH_DIRECTION_LABELS,
   GRADE_LABELS,

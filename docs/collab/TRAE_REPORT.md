@@ -1,129 +1,138 @@
 # TRAE 阶段工作报告
 
 > 项目：StudyFlow AI（极简 AI 学习助手）· 2026 TRAE AI 全国大学生创造力大赛
-> 阶段：模块 6（Supabase 免费云端账号与跨端同步 + 离线学习档案导入导出）
+> 阶段：模块 7（收官交付：PWA 多端安装 + Electron Windows 安装包 + 拆包清警告 + 极简视觉素材 + 全套参赛合规文档）
 > 日期：2026-12-13
 
 ---
 
 ## 一、阶段目标与范围
 
-依据 `AGENTS.md` 与 `docs/collab/NEXT_TASK.md`（规格真源 `docs/collab/STAGE_6_CLOUD_SYNC.md`），本阶段完成：
+依据 `AGENTS.md` 与 `docs/collab/NEXT_TASK.md`，本阶段完成：
 
-1. 1 项前置微修：手写画板默认 `penOnly = false`，兼顾手机手指开箱即画与平板触屏笔自动防误触。
-2. 引入 `@supabase/supabase-js`，实现零配置优雅降级的云端客户端与邮箱注册 / 登录 / 退出。
-3. 单表 JSONB 脱敏快照同步：登录拉取、1.5 秒防抖自动推送、手动立即同步、退出登录保留本地数据。
-4. API Key 安全隔离：上传 / 导出前强制脱敏，恢复时 100% 保留本机已加密 Key。
-5. `.studyflow.json` 离线学习档案一键导出 / 导入，作为跨设备迁移兜底。
-6. 顶栏同步状态胶囊、账号菜单云端区块、设置页两张新卡片。
+1. 工程收尾：版本升级 1.0.0、Electron 场景路由自适应、相对资源路径、按依赖拆包、清零全部 lint 警告。
+2. 极简视觉素材：品牌 Logo、多端 PNG 图标、三大学科封面微插画与空状态插画，并克制接入现有页面。
+3. PWA：Web App Manifest、离线 App Shell Service Worker、设置页安装引导。
+4. Electron 桌面客户端与 Windows NSIS 安装包，实际产出 `.exe` 并做冒烟验证。
+5. 合规文档：`README.md`、`PROJECT_NOTES.md` 终版、`docs/COMPETITION_POST.md`。
 
-严格未进入第 7 阶段（`vite-plugin-pwa`、Electron 主进程 / Windows NSIS 打包、KaTeX chunk 拆包）。
+本阶段仍严格执行红线：API Key 不上云、不硬编码、`release/` 与 `.env.local` 不入库、零直角引号。
 
 ---
 
 ## 二、完成情况
 
-### 2.1 前置微修（完成）
+### 2.1 工程收尾（完成）
 
 | 项目 | 位置 | 处理结果 |
 | --- | --- | --- |
-| 手机手指开箱即画 | `src/components/HandwritingPad.tsx` | `penOnly` 默认值由 `true` 改为 `false`；首次检测到真实 `pointerType === 'pen'` 仍自动开启并显示“已识别触屏笔 · 防误触已开启”徽章 |
+| 版本与元信息 | `package.json` | `version` 1.0.0，新增 `description`、`author`、`main: electron/main.cjs` 与 4 个 electron / icons 脚本 |
+| 路由自适应 | `src/main.tsx` | `http:` / `https:` 用 `BrowserRouter`，其余协议（Electron 本地协议）用 `HashRouter` |
+| 相对资源路径 | `vite.config.ts` | `base: './'` |
+| 依赖拆包 | `vite.config.ts` | 函数式 `manualChunks`：`vendor-katex` / `vendor-supabase` / `vendor-icons` / `vendor-react` / `vendor` |
+| 移动端元标签 | `index.html` | 相对图标与 manifest、`apple-touch-icon`、PWA 全屏与状态栏标签 |
+| set-state-in-effect 警告 | `src/pages/Settings.tsx` | 拆为 `Settings` + `SettingsPanel key={activeAccount.id}`，以组件重建替代 effect 同步 setState |
+| Fast Refresh 警告 | `src/store/appContext.ts`（新增） | Context 实例、`AppContextValue`、`useApp` 迁出，Provider 文件只导出组件；9 处 `useApp` 导入同步更新 |
 
-### 2.2 依赖、SQL、环境变量与规范（完成）
+### 2.2 极简视觉素材（完成）
 
-- 安装 `@supabase/supabase-js` 2.120.0（MIT），同步登记 `PROJECT_NOTES.md`。
-- 新增 `docs/supabase_schema.sql`：`public.user_study_snapshots` 单表 JSONB 快照，主键 `user_id` 级联删除，开启 RLS 并创建 select / insert / update 三条 `auth.uid() = user_id` 策略。
-- 新增 `.env.example`（仅空占位 `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`）；确认 `.gitignore` 已忽略 `.env`、`.env.*`、`*.local` 并放行 `.env.example`。
-- `AGENTS.md` 第 5 节更新为 7 个阶段（第 6 阶段云端同步，第 7 阶段 PWA + Electron 打包与参赛说明）。
+- `public/logo.svg`、`public/favicon.svg`：靛蓝圆角底 + 白色双页书卷。
+- `scripts/generate-icons.mjs`：零依赖，4 倍超采样后由 Node 内置 `zlib` 直接编码 PNG；产出 `public/icon-512.png`、`public/icon-192.png`、`build/icon.png`。
+- `public/assets/cover-finance.svg`、`cover-math.svg`、`cover-english.svg`、`empty-study.svg`。
+- 接入：学科卡片顶部横幅（`SubjectDiagnostic`）、未摸底引导（`Overview`）、未排课（`DailyPlan`）、无错题（`Mistakes`）、侧栏与移动端顶栏 Logo（`Sidebar` / `TopBar`）。
 
-### 2.3 Supabase 客户端与零配置降级（完成）
+### 2.3 PWA（完成）
 
-- 新增 `src/lib/supabase.ts`：
-  - 优先级：环境变量 > 设置页手动填写（`studyflow_supabase_cfg_v1`）；
-  - `getSupabaseRuntimeConfig()`、`saveSupabaseRuntimeConfig()`、`isSupabaseConfigured()`、`getSupabaseClient()`；
-  - URL 非法或 Key 缺失时返回 `null` 不抛错；客户端按 `url::key` 签名缓存单例，配置变更自动重建。
+- `public/manifest.webmanifest`：名称、短名、描述、`standalone`、`start_url` / `scope` 为 `./`、白底白主题色、192 / 512 `any maskable` 图标。
+- `public/sw.js`：App Shell 预缓存 + 导航 Network-First 回退 + 同源静态资源 Stale-While-Revalidate；跨域请求（DeepSeek / DashScope / Supabase）一律 Network-Only，不进缓存；缓存版本化并在激活时清理旧版本。
+- `src/lib/pwa.ts`：仅在 `http(s)` 且非 Electron 时注册 Service Worker；`beforeinstallprompt` 捕获、订阅与 `promptPwaInstall`；`isStandalone` / `isDesktopApp` / iOS Safari 识别；`usePwaInstall` 供设置页消费。
+- `Settings` 新增“多端安装与桌面版”卡片：可一键安装时给出按钮，iOS Safari 给出添加到主屏幕引导，已安装与桌面端展示对应说明。
 
-### 2.4 脱敏快照、缩略图压缩与安全合并（完成）
+### 2.4 Electron 与 Windows 安装包（完成）
 
-- `src/lib/imageUtils.ts` 新增 `compressDataUrlThumbnail(dataUrl, maxEdge = 800, quality = 0.72)`：超过 180KB 或宽高超过 800px 时等比压缩为轻量 JPEG，失败返回空串。
-- 新增 `src/lib/snapshot.ts`：
-  - `StudyArchiveSnapshot`：`schemaVersion: 1`、`app: 'studyflow-ai'`、`updatedAt`、`profile`、`aiPreferences`、`studyData`、`thumbnails`；
-  - `buildSanitizedSnapshot`：`aiPreferences` 白名单构造 + JSON replacer 递归剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl`；错题按时间倒序读取 IndexedDB 原图并压缩，缩略图总预算 1.8MB；
-  - `validateSnapshot`：校验版本、应用标识、7 档年级与 `studyData` 字段，自动补齐空对象 / 空数组，非法文件抛出中文错误；
-  - `restoreThumbnailsToMediaDb`：仅在本地缺失 `imageKey` 时写入缩略图，不覆盖高清原图；
-  - `mergeAiPreferencesKeepKeys`：恢复 Base URL / 模型 / enabled / 演示模式，强制保留本机两个加密 Key。
+- 新增 `electron/main.cjs`：单实例锁、安全 `BrowserWindow`（1280×820 / 最小 920×620 / 白底 / `autoHideMenuBar`）、`contextIsolation + sandbox + 关闭 nodeIntegration`、`setWindowOpenHandler` 仅放行 http(s) 到系统浏览器。
+- 新增 `electron/preload.cjs`：仅通过 `contextBridge` 暴露 `{ isElectron, platform }`；`src/types/global.d.ts` 补充 `window.studyflowDesktop` 类型。
+- 新增 `electron-builder.yml`：`appId com.studyflow.ai`、asar、输出 `release`、`files` 限定 `dist / electron / package.json`、NSIS x64、`signAndEditExecutable: false`、非一键安装、允许改安装目录、安装包名 `StudyFlow-AI-Setup-${version}.exe`。
+- 新增 `scripts/electron-dev.mjs`：轮询 Vite 开发服就绪后注入 `VITE_DEV_SERVER_URL` 启动 Electron，退出同步收尾。
+- `.gitignore` 追加 `release/` 与 `dist-electron/`。
+- 实测产出：`release/StudyFlow-AI-Setup-1.0.0.exe`（127,174,427 字节，约 121.3 MB）与 `release/win-unpacked/StudyFlow AI.exe`。
 
-### 2.5 云端认证与自动 / 手动双同步（完成）
+### 2.5 合规文档（完成）
 
-- 新增 `src/services/cloudSync.ts`：`getCloudSession`、`subscribeCloudAuth`、`signUpCloud`、`signInCloud`、`signOutCloud`、`pullCloudSnapshot`、`pushCloudSnapshot`；常见英文错误统一翻译为中文排查提示；`formatSyncLabel` 提供“刚刚 / N 分钟前 / N 小时前”等相对时间。
-- `src/types/study.ts`：`AccountProfile` 增加可选 `cloudUserId` / `cloudEmail` / `studyUpdatedAt`；`AccountStudyData` 增加可选 `updatedAt`。
-- `src/store/AppContext.tsx`：
-  - `updateCurrentStudy` 实质变更时刷新 `studyData.updatedAt`，无变更保持原引用；
-  - 登录 / 刷新恢复 Session：优先复用已绑定云账号的本地账号；未绑定个人账号自动关联；游客则新建独立本地学习账号，绝不污染游客数据；
-  - 双向同步比较 `updatedAt`，兼容旧数据无时间戳但已有内容时以本地为准；云端较新则应用快照并保留本机 Key；否则推送脱敏快照；
-  - 已登录时学习数据 / 昵称 / 年级实质变化后 1500ms 防抖自动推送；`isApplyingCloudRef` 抑制应用快照后的反向推送，`syncingRef` 避免并发，杜绝死循环；
-  - 退出登录仅清理云端会话与状态，保留全部本地数据与 API Key；
-  - `exportStudyArchive()` / `importStudyArchive(file)`：导出脱敏快照；导入校验后恢复学习数据与缩略图、合并模型偏好但保留本机 Key，并返回恢复数量汇总。
-
-### 2.6 UI 接入（完成）
-
-- `TopBar`：新增同步状态胶囊（仅本地模式 / 同步中 / 已同步 · 相对时间 / 同步失败点此重试），点击直达 `/settings?section=cloud`。
-- `AccountSwitcher`：底部新增“云端账号（跨端同步）”区块，未登录跳转设置页，已登录展示邮箱、状态徽章、立即同步与退出登录。
-- `Settings`：
-  - 卡片 A“云端账号与跨端同步（Supabase）”：API Key 安全提示条、未配置温和说明与可折叠连接表单、登录 / 注册表单（加载态与中文错误）、已登录邮箱 / 状态 / 上次同步 / 立即同步 / 退出登录；
-  - 卡片 B“离线学习档案备份与迁移（.studyflow.json）”：一键导出带日期文件名、一键导入、恢复汇总、游客导入提醒与错误提示。
+- 新增 `README.md`：参赛定位、7 步闭环全景与模块表、评委 3 分钟免登录路线、开发 / PWA / Electron 构建命令、环境变量与 Supabase 说明、安全声明、目录结构、开源协议。
+- 新增 `docs/COMPETITION_POST.md`：标题备选、真实痛点、作品亮点、60 秒路演剧本、技术架构与安全设计、截图与视频占位。
+- `PROJECT_NOTES.md`：追加第 7 阶段记录，补登 `electron` / `electron-builder`（MIT），更新原创素材授权说明、打包产物记录，7 阶段进度全部勾选。
 
 ---
 
-## 三、自检与浏览器实测
+## 三、自检与实测
 
-### 3.1 构建与静态检查
+### 3.1 构建、拆包与零告警
 
-- `npm run build`：TypeScript 编译与 Vite 生产构建通过，零错误；仅保留 KaTeX 相关 chunk 大于 500 kB 的非阻塞提示。
-- `npm run lint`：0 error；2 条 warning 均为既有 `Settings.tsx` 状态同步提示与 `AppContext.tsx` Fast Refresh 提示，本阶段新增代码零 warning。
+- `npm run build`：TypeScript 与 Vite 生产构建通过，零错误，**无 chunk 大于 500 kB 告警**。
+- 拆包后体积清单：`index` 259.38 kB（gzip 77.53 kB）、`vendor-katex` 259.03 kB（77.66 kB）、`vendor-react` 247.46 kB（78.45 kB）、`vendor-supabase` 212.94 kB（55.32 kB）、`vendor-icons` 26.46 kB（9.46 kB）、`vendor` 12.81 kB（4.45 kB）、`rolldown-runtime` 0.59 kB。
+- `npm run lint`：`Found 0 warnings and 0 errors`。
 
-### 3.2 零配置优雅降级实测（浏览器）
+### 3.2 PWA 与视觉素材实测
 
-- 未配置 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` 启动：顶栏显示灰色“仅本地模式”胶囊；设置页出现“未配置云端同步服务，当前使用本地存储模式”与可折叠配置表单；页面无红色报错，浏览器控制台无 error 级别输出。
-- 离线档案卡片显示“导出学习档案”“导入学习档案”按钮，原有 1~5 模块页面可正常访问。
+- `npm run preview` 启动后：`/`、`/manifest.webmanifest`、`/logo.svg` 均返回 200。
+- 浏览器实测 `/subject`：侧栏 Logo 正常显示；金融学、高等数学、英语三张卡片顶部封面插画完整渲染；控制台无报错、无 404 资源请求。
 
-### 3.3 脱敏与 API Key 安全隔离实测
+### 3.3 Electron 打包与桌面端冒烟
 
-- 在 DeepSeek 卡片保存假 Key `sk-local-test-do-not-leak` 后点击导出，页面提示“学习档案已导出，已自动剥离模型 API Key，可安全跨设备迁移”。
-- 使用临时自检页直接调用 `buildSanitizedSnapshot`（构造包含 `encryptedApiKey`、旧版 `imageDataUrl` 与 `apiKey` 字段的账号与错题数据）：
-  - 快照 JSON 中 `sk-` 命中 `false`、`encryptedApiKey` 命中 `false`、`imageDataUrl` 命中 `false`；
-  - `mergeAiPreferencesKeepKeys` 后 DeepSeek 与 Qwen-VL 的本机密文 Key 均为 `true`（原样保留）；
-  - `validateSnapshot` 返回 `schemaVersion: 1` 与合法年级；自检页已在验证后删除。
-- 导入实测：先在 DeepSeek 填入 `sk-keep-me-local` 并保存，再导入测试档案，页面提示“已恢复 1 个学科进度、0 份课表、1 道错题、0 条课堂总结；本机已保存的模型 API Key 完好保留”；展开眼睛图标后 Key 仍为 `sk-keep-me-local`，未被档案空值覆盖。
+- `npm run electron:build:win` 成功，产物路径与体积见 2.4。
+- 启动 `release/win-unpacked/StudyFlow AI.exe` 后，通过 DevTools 协议读取渲染结果：
+  - `document.getElementById('root').innerHTML.length` 为 25449（非白屏）；
+  - 依次切换 `#/overview`、`#/subject`、`#/plan`、`#/mistakes`、`#/quiz`、`#/settings`，页面标题分别为“学习概览”“学科与摸底”“每日课表”“错题与课堂总结”“出题考考我”“设置与模型配置”，正文均正常渲染，无 404。
+- 关键修复记录：最初 `loadFile` + `file://` 加载构建产物实测白屏（ES Module 在不透明源下被拦截），改为注册特权协议 `app://` + `protocol.handle` + `net.fetch` 读取 `dist` 后恢复；`HashRouter` 在本地协议下正常。
+- 说明：本机屏幕抓取工具对 Electron 合成层取样为纯白，与真实渲染不一致，故以 DevTools 协议读取 DOM 作为验收依据；这是环境取样问题，不是应用白屏。
 
-### 3.4 前置微修复测（浏览器）
+### 3.4 安全与红线复查
 
-- 进入 `/quiz` 生成题目，主观题手写画板“防手掌误触（仅笔/鼠标）”默认灰色未选中；用鼠标在画布拖拽可直接书写并出现清晰笔迹，说明 `penOnly = false` 生效，同时未破坏触屏笔自动识别逻辑。
-
-### 3.5 安全与红线复查
-
-- `fetch(` 全仓检索仅命中 `src/services/aiClient.ts` 的统一 `safeFetch`。
-- 未发现硬编码真实 Supabase URL / anon key 或模型 API Key；`git check-ignore` 确认 `.env.local` 被 `.gitignore:17` 命中。
-- 未引入 `pdfjs-dist`、外部知识库或第三方绘图库；直角引号检索为 0。
-- 本机未配置真实 Supabase 项目，云端注册 / 登录 / 真实推送未做实际联调；零配置降级与全部本地链路已完整实测。
+- `git status` 确认 `release/`、`dist-electron/`、`.env.local`、`.exe` 均未被跟踪。
+- 全仓检索：无硬编码真实 API Key / Supabase 凭据；业务 `fetch(` 仅存在于 `src/services/aiClient.ts` 统一调用层；无 `pdfjs-dist`；直角引号 0 处；新增 `README.md`、`PROJECT_NOTES.md`、`docs/COMPETITION_POST.md` 均无直角引号。
 
 ---
 
 ## 四、主要改动文件
 
-- `.env.example`（新增）
-- `docs/supabase_schema.sql`（新增）
-- `AGENTS.md`
-- `src/types/study.ts`
-- `src/lib/supabase.ts`（新增）
-- `src/lib/snapshot.ts`（新增）
-- `src/lib/imageUtils.ts`
-- `src/services/cloudSync.ts`（新增）
+新增：
+
+- `README.md`
+- `docs/COMPETITION_POST.md`
+- `electron/main.cjs`
+- `electron/preload.cjs`
+- `electron-builder.yml`
+- `scripts/generate-icons.mjs`
+- `scripts/electron-dev.mjs`
+- `src/lib/pwa.ts`
+- `src/store/appContext.ts`
+- `src/types/global.d.ts`
+- `public/manifest.webmanifest`
+- `public/sw.js`
+- `public/logo.svg`
+- `public/assets/cover-finance.svg`
+- `public/assets/cover-math.svg`
+- `public/assets/cover-english.svg`
+- `public/assets/empty-study.svg`
+- `public/icon-192.png`、`public/icon-512.png`、`build/icon.png`
+
+修改：
+
+- `package.json`、`package-lock.json`
+- `vite.config.ts`
+- `index.html`
+- `src/main.tsx`
 - `src/store/AppContext.tsx`
-- `src/components/HandwritingPad.tsx`
-- `src/components/layout/TopBar.tsx`
-- `src/components/layout/AccountSwitcher.tsx`
 - `src/pages/Settings.tsx`
+- `src/pages/SubjectDiagnostic.tsx`
+- `src/pages/Overview.tsx`
+- `src/pages/DailyPlan.tsx`
+- `src/pages/Mistakes.tsx`
+- `src/components/layout/Sidebar.tsx`
+- `src/components/layout/TopBar.tsx`
+- `src/App.tsx` 及 8 个页面的 `useApp` 导入路径
+- `.gitignore`
 - `PROJECT_NOTES.md`
 - `docs/collab/TRAE_REPORT.md`
 
@@ -131,18 +140,17 @@
 
 ## 五、给 Reviewer 的复核建议
 
-1. 按 `docs/collab/STAGE_6_CLOUD_SYNC.md` 第三节准备 Supabase 免费项目，执行 `docs/supabase_schema.sql`，将 URL / anon key 写入 `.env.local` 或设置页连接表单，实测注册、登录、刷新保持登录态。
-2. 电脑端完成摸底 / 排课 / 收录错题后，在平板或另一浏览器登录同一云端账号，确认拉取后课表、掌握度、错题与课堂总结一致，缩略图可正常显示。
-3. 登录后修改学科进度并等待约 1.5 秒，确认顶栏出现“同步中…”后变为“已同步”；点击“立即同步”与“退出登录”，确认不删除本地数据、不误清 API Key。
-4. 修改本机 API Key 后观察是否触发无意义云端推送（预期不触发，因为签名只比较学习数据 updatedAt、昵称与年级）。
-5. 导出 `.studyflow.json` 后搜索 `sk-`、`encryptedApiKey`，确认 0 命中；换空白账号导入，确认学习数据恢复且本机 Key 保留。
-6. 在手机浏览器用纯手指在 `/quiz` 画板直接书写，确认默认出墨；在平板用触屏笔落笔，确认自动点亮防误触徽章、手掌贴屏不产生笔迹。
-7. 第 7 阶段再统一处理 PWA manifest / service worker、Electron 主进程与 Windows 安装包、KaTeX chunk 拆包与既有 lint warning。
+1. `npm run build` 与 `npm run lint`：确认零错误、零 warning，且构建输出无 500 kB 以上 chunk。
+2. 浏览器打开 `npm run preview`：确认 manifest 可访问、Logo 与三学科封面、空状态插画正常，控制台无报错。
+3. 执行 `npm run electron:build:win`，运行 `release/win-unpacked/StudyFlow AI.exe`：确认窗口标题为“极简 AI 学习助手 · StudyFlow AI”，六个侧栏页面均可切换且内容完整。
+4. 手机浏览器访问同一地址：确认可添加到主屏幕、断网后仍能打开应用外壳；DevTools 确认 DeepSeek / Supabase 请求未被 Service Worker 缓存。
+5. 复查 `git status` 与 `.gitignore`：`release/`、`.env.local`、`.exe` 未被跟踪；全仓 0 硬编码 Key、0 直角引号。
 
 ---
 
-## 六、本次未做（严格遵守阶段边界）
+## 六、本次未做（阶段边界与已知限制）
 
-- 未集成 PWA manifest / service worker、Electron 主进程或 Windows 安装包。
-- 未做 KaTeX 拆包优化。
-- 未配置真实 Supabase 项目进行扣费 / 网络联调，未上传任何真实学习数据到云端。
+- 未配置代码签名证书，Windows 安装包未签名（首次运行可能出现 SmartScreen 提示），已在 `electron-builder.yml` 关闭可执行文件改写以确保构建稳定。
+- 未做自动更新（`electron-updater`）与 macOS / Linux 打包。
+- 本机未配置真实 Supabase 项目与 Qwen-VL 充值，云端与实时识图仍以零配置降级 / 本地演示模式交付。
+- 屏幕抓取工具对 Electron 合成层取样异常，桌面端验收以 DevTools 协议 DOM 读取替代人工截图。

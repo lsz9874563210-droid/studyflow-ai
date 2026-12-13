@@ -1,0 +1,25 @@
+appId: com.studyflow.ai
+productName: StudyFlow AI
+asar: true
+compression: normal
+directories:
+  output: release
+  buildResources: build
+files:
+  - "dist/**/*"
+  - "electron/**/*"
+  - "package.json"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: StudyFlow AI
+  artifactName: "StudyFlow-AI-Setup-${version}.exe"

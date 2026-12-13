@@ -6,7 +6,7 @@ import { DailyPlan } from '@/pages/DailyPlan'
 import { Mistakes } from '@/pages/Mistakes'
 import { QuizMe } from '@/pages/QuizMe'
 import { Settings } from '@/pages/Settings'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 
 function SubjectDiagnosticRoute() {
   const { activeAccount } = useApp()

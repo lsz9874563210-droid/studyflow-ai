@@ -9,7 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import { MathText } from '@/components/Math'
 import { ENGLISH_DIRECTION_LABELS, GRADE_LABELS, SUBJECT_LABELS } from '@/types/study'
 import type { EnglishDirection, SubjectId } from '@/types/study'
@@ -150,6 +150,12 @@ export function Overview() {
 
       {showGuide ? (
         <section className="card text-center">
+          <img
+            src="./assets/empty-study.svg"
+            alt=""
+            aria-hidden="true"
+            className="mx-auto mb-3 h-28 w-auto"
+          />
           <h3 className="text-base font-semibold text-text">还没有你的掌握度画像</h3>
           <p className="mx-auto mt-1 max-w-md text-sm text-text-muted">
             请到“学科与摸底”完成本/研年级填写与 5 题定向摸底，系统会自动生成你的知识点掌握度画像与专属课表。

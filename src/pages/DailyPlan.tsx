@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { generateStudyPlan } from '@/services/aiClient'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import type { StudyPlanParams } from '@/lib/planner'
 import {
   ENGLISH_DIRECTION_LABELS,
@@ -263,9 +263,19 @@ export function DailyPlan() {
 
       {(!plan || formOpen) && (
         <section className="card space-y-5">
-          <div>
-            <h3 className="font-semibold text-text">定制排课参数</h3>
-            <p className="mt-1 text-xs text-text-muted">系统会结合当前画像，在修补薄弱点与推进新章节之间动态分配任务。</p>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h3 className="font-semibold text-text">定制排课参数</h3>
+              <p className="mt-1 text-xs text-text-muted">系统会结合当前画像，在修补薄弱点与推进新章节之间动态分配任务。</p>
+            </div>
+            {!plan && (
+              <img
+                src="./assets/empty-study.svg"
+                alt=""
+                aria-hidden="true"
+                className="hidden h-20 w-auto shrink-0 sm:block"
+              />
+            )}
           </div>
 
           <ParameterGroup label="学习总天数（3～30 天）">

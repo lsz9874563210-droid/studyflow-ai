@@ -23,7 +23,7 @@ import { cleanSubtitle, MAX_LECTURE_CHARS, readSubtitleFile } from '@/lib/subtit
 import { analyzeMistakeImage, summarizeLectureText } from '@/services/aiClient'
 import type { LectureSummaryResult } from '@/services/aiClient'
 import { MathText } from '@/components/Math'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import {
   ENGLISH_DIRECTION_LABELS,
   GRADE_LABELS,
@@ -713,11 +713,21 @@ export function Mistakes() {
             </div>
 
             {filteredMistakes.length === 0 ? (
-              <p className="rounded-md bg-surface-2 px-4 py-6 text-center text-sm text-text-muted">
-                {mistakes.length === 0
-                  ? '当前学科还没有错题，上传或加载示例错题图即可体验完整分析闭环。'
-                  : '当前筛选条件下暂无错题。'}
-              </p>
+              <div className="rounded-md bg-surface-2 px-4 py-6 text-center text-sm text-text-muted">
+                {mistakes.length === 0 && (
+                  <img
+                    src="./assets/empty-study.svg"
+                    alt=""
+                    aria-hidden="true"
+                    className="mx-auto mb-2 h-24 w-auto"
+                  />
+                )}
+                <p>
+                  {mistakes.length === 0
+                    ? '当前学科还没有错题，上传或加载示例错题图即可体验完整分析闭环。'
+                    : '当前筛选条件下暂无错题。'}
+                </p>
+              </div>
             ) : (
               <ul className="divide-y divide-border">
                 {filteredMistakes.map((record) => (

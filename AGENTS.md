@@ -76,7 +76,7 @@
 - **模块 4：错题试卷分析与课堂总结**（错题图片上传走 Qwen-VL 接口 + 暂未充值时走高保真演示批改联动；字幕/讲义/视频文本走 DeepSeek 提炼知识大纲与重要公式卡）
 - **模块 5：出题考考我与平板触屏笔手写批改**（DeepSeek 按薄弱点/已学章节与 3 档难度出题 + Canvas 触屏笔防误触草稿答题画板 + 一键导出 PNG 走 Qwen-VL 接口/演示批改）
 - **模块 6：Supabase 免费云端账号与跨端同步 + 离线档案导入导出**（邮箱注册登录、单表 JSONB 脱敏快照、登录拉取与 1.5 秒防抖自动推送、手动立即同步、`.studyflow.json` 一键备份与迁移；未配置 Supabase 时零报错降级为仅本地模式）
-- **模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档**
+- **模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档**（PWA manifest 与离线 App Shell 缓存、Electron app:// 本地协议与 NSIS 安装包、Vendor 拆包优化、极简品牌与学科插画素材、README 与大赛展示帖）
 
 ---
 

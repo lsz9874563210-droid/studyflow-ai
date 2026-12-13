@@ -11,7 +11,7 @@ import {
   UserRoundX,
   Sparkles,
 } from 'lucide-react'
-import { useApp } from '@/store/AppContext'
+import { useApp } from '@/store/appContext'
 import { formatSyncLabel } from '@/services/cloudSync'
 import { GRADE_LABELS } from '@/types/study'
 import type { GradeLevel } from '@/types/study'

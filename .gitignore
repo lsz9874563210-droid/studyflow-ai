@@ -30,6 +30,10 @@ secrets/
 .screenshots/
 .trae-html-share-packages/
 
+# Electron 打包产物（严禁提交安装包）
+release/
+dist-electron/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

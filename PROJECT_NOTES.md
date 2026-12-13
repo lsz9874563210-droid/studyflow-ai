@@ -146,6 +146,54 @@
 - 安全复查：`fetch(` 全仓仅命中 `src/services/aiClient.ts` 的统一 `safeFetch`；无硬编码 API Key、无 `pdfjs-dist`、无直角引号。
 - 本阶段未新增任何第三方 npm 包或外部素材（`idb` 为第 2 阶段已迁移的运行时依赖，本阶段正式启用）。
 
+### 2026-12-13 · 第 5 阶段：出题考考我（自适应难度）+ 平板触屏笔防误触手写画板与逐行批改
+
+**阶段目标**
+- 完成 2 项前置微修：真实 API Prompt 反斜杠转义示例、错题“已掌握”封顶截断后的精确对称回退。
+- 实现模块 5 自适应出题：按薄弱点或指定章节、三档难度、三种题型组合，由 DeepSeek 实时生成，未配置 Key 时走分学科演示题库。
+- 基于原生 HTML5 Canvas + Pointer Events 实现平板触屏笔防误触手写画板（笔锋压感、三色三粗细、橡皮、撤销重做、三种底纸、画布加高、示例推导、导出 PNG），零第三方绘图库。
+- 打通“手写 / 键盘作答 → 逐行批改（Qwen-VL 实时或高保真 Mock）→ 掌握度联动 → 手写稿与批改收入错题本（不二次扣分）”完整闭环。
+
+**完成内容**
+1. 前置微修：
+   - `src/services/aiClient.ts` 第 610、722 行 Prompt 中反斜杠示例由多写一层修正为 `（如 \int 应写为 \\int）`，与摸底出题 Prompt 保持一致；
+   - `MistakeRecord` 新增 `masteredDeltas?: Record<string, number>`；`updateMistakeStatus` 切至 `mastered` 时逐知识点记录实际增量 `Math.max(0, Math.min(6, 95 - score))`，切回时优先按该记录精确回退并兼容旧 `masteredBonusApplied`。
+2. `src/types/study.ts` 新增模块 5 契约：`QuizDifficulty`、`QuizMode`、`QuizTypePreset` 与中文标签映射，`QuizQuestion`、`HandwritingStepFeedback`、`HandwritingGradeResult` 及步骤状态标签。
+3. `src/store/AppContext.tsx`：
+   - 新增 `applyQuizOutcome(subjectId, direction, knowledgeId, correct)`：答对 +4（封顶 95）、答错 -6（保底 15），同步更新 `lastPracticedAt` 与 `isWeak`，未初始化画像时先从大纲（游客用示例画像）初始化并标记已学，返回实际掌握度变化值；
+   - `addMistakeRecord` 新增第三个可选参数 `options.skipPenalty`，模块 5 收录错题时传 `true`，只归档手写图与批改详情、不重复扣分，模块 4 行为完全不变。
+4. 新增 `src/data/module5Demo.ts`：金融学 / 高等数学 / 英语 CET-4、CET-6、IELTS 五个题库池，每个池含 4 道选择与 2 道主观推导（覆盖基础 / 进阶 / 挑战）；含与主观题强匹配的逐行批改 Mock（典型易错步骤 + KaTeX 标准推导）、学科示例手写推导文本；题库以“章节序号 + 知识点名称”运行时解析大纲真实 id。
+5. `src/services/aiClient.ts` 新增三个收口方法：
+   - `generateAdaptiveQuiz`：严格 JSON 出题，校验知识点必须来自本次目标范围、选择题选项与答案索引合法、题量符合题型组合；失败或未配置 Key 时降级演示题库；
+   - `gradeHandwritingAnswer`：Qwen-VL 视觉协议逐行批改，校验 `score / recognizedSteps / errorSummary / standardSolution`，未配置 Key 或视觉演示模式时降级高保真 Mock；
+   - `gradeTextSubjectiveAnswer`：键盘作答走 DeepSeek 逐条批改，无 Key 时用字符二元组覆盖率做本地关键词评估。
+6. 新增 `src/components/HandwritingPad.tsx`（零第三方绘图库）：
+   - Canvas 强制 `touch-action: none`，`pointerdown` 调用 `setPointerCapture` 防快速运笔断线；
+   - “防手掌误触（仅笔/鼠标）”开关，忽略 `pointerType === 'touch'`，首次侦测到真实触屏笔自动开启并显示“已识别触屏笔”徽章；
+   - `devicePixelRatio` 缩放内部像素缓冲、`ResizeObserver` 按矢量笔画历史等比重绘，横竖屏与画布加高不丢笔迹；
+   - 二次贝塞尔中点平滑、触屏笔 `pressure` 动态调粗细；
+   - 钢笔三档粗细、深黑 / 深蓝 / 批注红三色、笔画栈橡皮擦、撤销 / 重做、清空、纯白 / 横线 / 方格底纸、画布加高；
+   - 一键“填入示例手写推导”与“保存 PNG”；`exportPngDataUrl()` 以 2 倍分辨率合成纯白背景 + 高对比笔迹（不含底纸网格），提高视觉模型识字率。
+7. 重写 `src/pages/QuizMe.tsx`：
+   - 三大学科 + 英语三子方向切换；出题模式（薄弱点 / 指定章节）、难度三档、题型组合三选一，生成来源徽章；
+   - 选择题即时标绿标红、展开解析、`applyQuizOutcome` 显示 `+4 / -6` 掌握度变化，答错可一键收入错题本（`skipPenalty: true`）；
+   - 主观题支持“触屏笔手写画板（推荐）/ 键盘文本作答”双模式，画板内嵌防误触、压感、笔粗、颜色、橡皮、撤销重做、底纸切换、示例推导与保存 PNG；
+   - 逐行批改报告：模式徽章（Qwen-VL 实时 / 视觉演示 Mock）、得分、掌握度变化、逐行步骤时间线（正确 / 错误定位 / 需完善）、整体错因与标准推导，支持把本次手写稿与批改收入错题本并跳转 `/mistakes`；
+   - 本轮测验总结条：正确率、平均得分、答对题数与掌握度净变化，提供“再来一组（巩固薄弱点）”与“提升难度挑战”。
+
+**解决的关键问题**
+- 画板不能因容器缩放丢失笔迹：所有笔迹以矢量点列保存，`ResizeObserver` 检测宽度变化后按比例缩放点坐标并整体重绘。
+- 橡皮擦会擦掉底纸网格：底纸改用 CSS 背景，Canvas 只承载笔迹；橡皮擦以 `destination-out` 记录在笔画栈，撤销 / 重做 / 换底纸均正常。
+- 导出 PNG 出现透明孔洞：先在不透明画布绘制笔迹层（含橡皮擦），再合成到纯白画布输出，保证白底黑字。
+- 模块 5 收错题二次扣分：`addMistakeRecord` 增加 `skipPenalty`，判分时已扣减掌握度，归档时不再扣分。
+
+**自检结果**
+- `npm run build`：TypeScript 与 Vite 生产构建零错误，仅保留 KaTeX 相关 chunk 体积提示（非阻塞）。
+- `npm run lint`：0 error；2 条 warning 均为既有 `Settings.tsx` 状态同步提示与 `AppContext.tsx` Fast Refresh 提示，本阶段新增代码零 warning。
+- 浏览器实测：高等数学 → 开始出题 → 选择题核对出现“回答正确 · 掌握度 +4 分”与 KaTeX 解析；主观题填入示例手写推导 → 导出手写图提交，出现“视觉演示模式 Mock · 62 / 100 · 掌握度 -6 分”与 3 步逐行批改（正确 / 错误定位 / 需完善）；收入错题本后按钮变“已收入错题本”，`/mistakes` 出现该条记录与手写缩略图；页面无红色报错。
+- 安全复查：`fetch(` 全仓仅命中 `src/services/aiClient.ts` 的 `safeFetch`；无硬编码 API Key、无 `pdfjs-dist`、无直角引号、无新增第三方绘图库。
+- 本阶段未新增任何第三方 npm 包或外部素材。
+
 ---
 
 ## 二、第三方开源依赖清单
@@ -192,7 +240,7 @@
 - [x] 模块 2：三大学科选择 + 本/研调研 + 已学进度点选与定向摸底
 - [x] 模块 3：动态排课与学习概览
 - [x] 模块 4：错题试卷分析与课堂总结
-- [ ] 模块 5：出题考考我与平板触屏笔手写批改
+- [x] 模块 5：出题考考我与平板触屏笔手写批改
 - [ ] 模块 6：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
 
 ---

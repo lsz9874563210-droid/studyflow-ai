@@ -1,7 +1,7 @@
 # TRAE 阶段工作报告
 
 > 项目：StudyFlow AI（极简 AI 学习助手）· 2026 TRAE AI 全国大学生创造力大赛
-> 阶段：模块 4（错题试卷分析 + 课堂内容与公式总结）
+> 阶段：模块 5（出题考考我 + 平板触屏笔防误触手写画板与逐行批改）
 > 日期：2026-12-13
 
 ---
@@ -10,80 +10,76 @@
 
 依据 `AGENTS.md` 与 `docs/collab/NEXT_TASK.md`，本阶段完成：
 
-1. 1 项前置微修：新课打卡同步推进“当前进度”章节显示。
-2. IndexedDB 图片存储与前端 Canvas 图片压缩。
-3. 错题试卷视觉分析：Qwen-VL 真实请求协议 + 未配置 / 演示开关时按学科定制的高保真 Mock。
-4. 错题收录、掌握度扣分、复盘状态切换与掌握度回升的双向联动。
-5. 课堂文本清洗、DeepSeek 提炼与本地演示兜底，输出知识大纲、公式速查卡与高频考点。
-6. 双 Tab 极简工作区：错题试卷分析与错题本、课堂总结与公式速查卡。
+1. 2 项前置微修：真实 API Prompt 反斜杠转义示例、错题“已掌握”封顶截断后的精确对称回退。
+2. 模块 5 数据契约扩充与掌握度闭环：答对 +4（封顶 95）、答错 -6（保底 15），收错题不二次扣分。
+3. 统一 AI 服务层新增自适应出题、手写逐行批改、键盘文本批改，全部收口 `src/services/aiClient.ts`。
+4. 原生 HTML5 Canvas + Pointer Events 手写画板：触屏笔防手掌误触、压感笔锋、撤销重做、三种底纸、示例推导与 PNG 导出，零第三方绘图库。
+5. `/quiz` 完整考测工作台：学科 / 子方向、出题配置、选择题即时核对、主观题双作答模式、逐行批改报告与本轮总结。
 
-严格未进入模块 5（出题考考我、手写画板）与模块 6（PWA、Electron），未引入外部知识库、PDF 解析或新 npm 依赖。
+严格未进入模块 6（PWA manifest / service worker、Electron 主进程与 Windows 安装包、KaTeX 拆包），未引入外部知识库、PDF 解析或任何新 npm 依赖。
 
 ---
 
 ## 二、完成情况
 
-### 2.1 前置微修（1 项，完成）
+### 2.1 前置微修（2 项，完成）
 
 | 项目 | 位置 | 处理结果 |
 | --- | --- | --- |
-| 新课打卡同步推进章节进度 | `src/store/AppContext.tsx` | `new_chapter` 完成时比较章节 `order` 与当前进度，若更靠后则同步 `currentChapterId`，首页“当前进度”与已学知识点数一致 |
+| Prompt 反斜杠示例多写一层 | `src/services/aiClient.ts` | 错题分析与课堂总结 Prompt 修正为 `（如 \int 应写为 \\int）`，与摸底出题 Prompt 一致，避免真实调用时诱导模型输出双反斜杠 |
+| 封顶截断后的精确回退 | `src/types/study.ts`、`src/store/AppContext.tsx` | `MistakeRecord` 新增 `masteredDeltas?: Record<string, number>`；切至 `mastered` 时逐知识点记录 `Math.max(0, Math.min(6, 95 - score))`，切回按该记录精确回退，兼容旧 `masteredBonusApplied` |
 
-### 2.2 IndexedDB 与图片压缩（完成）
+### 2.2 数据契约与掌握度闭环（完成）
 
-- 新增 `src/lib/mediaDb.ts`
-  - 数据库 `studyflow_media_v1`、对象仓库 `images`，按 `{ id, accountId, dataUrl, createdAt }` 存储错题原图。
-  - 提供 `saveMediaImage / getMediaImage / deleteMediaImage / deleteAccountMedia`。
-  - 不支持 IndexedDB 时降级为内存 Map，页面不白屏。
-  - `deleteAccount(id)` 同步触发 `deleteAccountMedia(id)`（静默 catch）。
-- 新增 `src/lib/imageUtils.ts`
-  - `compressImageFile(file, maxEdge = 1280, quality = 0.82)`：等比缩放并压缩为 JPEG DataURL，减少识图 Token 与超时风险。
-  - `createDemoMistakeImage(subjectId, direction?)`：离屏 Canvas 绘制高数 / 金融 / CET-4 / CET-6 / IELTS 示例错题图，一键体验完整闭环。
+- `src/types/study.ts` 新增：
+  - `QuizDifficulty` / `QUIZ_DIFFICULTY_LABELS`、`QuizMode` / `QUIZ_MODE_LABELS`、`QuizTypePreset` / `QUIZ_TYPE_PRESET_LABELS`；
+  - `QuizQuestion`（题型、难度、题干、选项、标准答案、解析、提示、章节与知识点）；
+  - `HandwritingStepFeedback`、`HandwritingStepStatus` / `HANDWRITING_STEP_LABELS`、`HandwritingGradeResult`。
+- `src/store/AppContext.tsx` 新增 `applyQuizOutcome(subjectId, direction, knowledgeId, correct)`：
+  - 答对 `+4`（封顶 95，`>= 60` 解除薄弱）、答错 `-6`（保底 15，`< 60` 标记薄弱），同步 `lastPracticedAt`，返回实际变化值；
+  - 未初始化画像时从内置大纲（游客使用示例画像）初始化并标记 `isLearned`，首页概览与课表即时联动。
+- `addMistakeRecord(record, imageDataUrl?, options?: { skipPenalty?: boolean })`：
+  - 默认行为完全保留模块 4 的 `-8` 扣分；
+  - 模块 5 判分时已扣过掌握度，收录错题传 `skipPenalty: true`，只把画板 PNG 与批改详情写入 IndexedDB 与错题本。
 
-### 2.3 数据契约与持久化（完成）
+### 2.3 AI 服务层（完成）
 
-- `src/types/study.ts`
-  - `MistakeRecord` 增加 `direction / imageKey / userNote / penaltyApplied / masteredBonusApplied`，`imageDataUrl` 改为可选仅兼容旧数据。
-  - 新增 `FormulaItem`；`LectureNote` 增加 `direction / title / chapterTitle / formulaItems / sourceType`。
-  - `AccountStudyData` 增加 `mistakes / lectureNotes`，`createEmptyAccountStudyData` 同步补空数组。
-- `src/lib/storage.ts`
-  - `loadStudyStore` 为旧账号数据补齐 `mistakes: []`、`lectureNotes: []`，升级不崩溃。
+- `generateAdaptiveQuiz(params, deepseekConfig)`
+  - 按“薄弱点 / 指定章节 + 三档难度 + 三种题型组合”构造中文 Prompt，要求严格 JSON；
+  - 校验知识点必须来自本次目标范围、选择题选项与答案索引合法、题量符合组合；解析失败或题量不足自动降级演示题库并标注来源。
+- `gradeHandwritingAnswer(params, qwenConfig, forceDemo)`
+  - 未强制演示且 Qwen-VL 已配置时调用 `callQwenVision`，要求返回 `{ isCorrect, score, recognizedSteps, errorSummary, standardSolution }`；
+  - 校验得分区间、步骤状态与必填字段，失败或未配置时降级与当前主观题强匹配的逐行批改 Mock。
+- `gradeTextSubjectiveAnswer(params, deepseekConfig)`
+  - 键盘作答走 DeepSeek 逐条批改；无 Key 时用字符二元组覆盖率做本地关键词评估，保证纯电脑端同样顺手。
 
-### 2.4 AppContext 方法（完成）
+### 2.4 演示题库与逐行批改 Mock（完成）
 
-- `getMistakes(subjectId?, direction?)`、`getLectureNotes(subjectId?, direction?)`：按账号、学科、英语子方向过滤并按时间倒序。
-- `addMistakeRecord(record, imageDataUrl?)`
-  - 图片写 IndexedDB，LocalStorage 只存 `imageKey` 与结构化文字。
-  - 每个关联知识点扣 8 分（最低 15 分），低于 60 分标记薄弱，更新最近练习时间。
-  - 未初始化画像时从大纲初始化（游客使用示例画像），保证首页与课表立即可见。
-- `updateMistakeStatus(mistakeId, status)`
-  - 首次切至 `mastered`：每个关联知识点 +6 分（封顶 95），记录 `masteredBonusApplied`。
-  - 从 `mastered` 切回：按记录对称回退，反复切换不刷分。
-- `deleteMistakeRecord`：删除元数据并清理 IndexedDB 图片。
-- `addLectureNote / deleteLectureNote`：课堂总结归档与删除。
+- 新增 `src/data/module5Demo.ts`：
+  - 五个题库池（金融学、高等数学、英语 CET-4 / CET-6 / IELTS），每池 4 道选择 + 2 道主观推导，覆盖基础 / 进阶 / 挑战；
+  - 题目以“章节序号 + 知识点名称”运行时解析大纲真实 id，避免与 `curriculum` 硬耦合；
+  - 主观题内含逐行批改 Mock：正确步骤 ✓、典型易错步骤 ✗（漏负号、复利底数写错、逗号粘连、麦考利久期未除以 `(1+y)` 等）、结论待完善 ⚠，附带 KaTeX 标准推导；
+  - 按学科生成示例手写推导文本，供评委一键体验。
 
-### 2.5 AI 服务层（完成）
+### 2.5 手写画板（完成，零第三方绘图库）
 
-- `src/services/aiClient.ts` 新增 `analyzeMistakeImage(params, qwenConfig, forceDemo?)`
-  - 仅当未强制演示且 Qwen-VL 已配置时调用 `callQwenVision`。
-  - 要求返回严格 JSON `{ recognizedLatex, errorDiagnosis, standardSolution, knowledgeIds }`，复用 `extractJSON`，校验 `knowledgeIds` 必须全部来自本学科真实知识点。
-  - 未配置、开启视觉演示模式或请求 / 解析失败时，自动降级 `src/data/module4Demo.ts` 的分学科 Mock，标注 `isDemo: true`。
-- `src/services/aiClient.ts` 新增 `summarizeLectureText(params, deepseekConfig)`
-  - 返回严格 JSON `{ title, chapterId, outline, formulaItems, highFreqPoints }`，校验 `chapterId` 属于本学科章节，结构化公式卡剥离首尾 `$`。
-  - 未配置、请求失败或结构不合规时降级本地演示，标注 `sourceType: 'demo'`。
-- 新增 `src/data/module4Demo.ts`
-  - 错题演示按三大纲与英语三子方向定制，含真实 LaTeX 错因与标准解析，知识点通过名称在运行时解析真实 id。
-  - 课堂总结演示含大纲、4 张公式 / 结构卡、高频考点与示例课堂文本。
-- 新增 `src/lib/subtitle.ts`
-  - 剥离 `.srt` 序号、时间轴与 HTML 标签，合并连续重复行；超过 12000 字截断并提示；仅接受 `.srt / .txt / .md`。
+- 新增 `src/components/HandwritingPad.tsx`：
+  - Canvas 强制 `touch-action: none`，`pointerdown` 调用 `setPointerCapture`，快速运笔不断线；
+  - “防手掌误触（仅笔/鼠标）”开关：开启时忽略 `pointerType === 'touch'`，首次侦测到真实触屏笔自动开启并显示“已识别触屏笔 · 防误触已开启”徽章；关闭时手指、笔、鼠标均可书写；
+  - `devicePixelRatio` 缩放内部像素缓冲，`ResizeObserver` 检测宽度变化后按比例缩放矢量笔画点列并整体重绘，横竖屏与画布加高均不丢笔迹；
+  - 二次贝塞尔中点平滑；触屏笔 `pressure` 动态调线宽，鼠标按所选 2 / 3.5 / 5.5px 稳定绘制；
+  - 钢笔三档粗细、深黑 / 深蓝 / 批注红、笔画栈橡皮擦、撤销 / 重做、清空、纯白 / 横线 / 方格底纸、画布加高；
+  - 一键“填入示例手写推导”与“保存 PNG”；`exportPngDataUrl()` 以 2 倍分辨率合成纯白背景 + 高对比笔迹（不含底纸网格），提高视觉模型识字率。
 
-### 2.6 页面工作区（完成）
+### 2.6 考测工作台（完成）
 
-- `src/pages/Mistakes.tsx` 重写为双 Tab：
-  - 顶部：三大学科切换、英语 CET-4 / CET-6 / IELTS 子方向切换、双 Tab 计数徽章。
-  - Tab 1：选择 / 拖拽 / 拍照上传、一键示例错题图、可选卡壳点、AI 识别（模式徽章）、识别结果预览、知识点微调勾选、收录扣分、状态筛选、缩略图大图预览、三段复盘状态与删除。
-  - Tab 2：上传字幕 / 讲义或粘贴文本、一键示例课堂文本、可选关联章节、提炼、知识大纲、公式速查卡（KaTeX + 一键复制）、高频考点、历史总结回看与删除。
-  - 明确提示“视觉演示模式（Mock Demo），待配置 Qwen-VL API Key 后零改动切换实时识图”。
+- 重写 `src/pages/QuizMe.tsx`：
+  - 顶部三大学科与英语三子方向切换；
+  - 可折叠出题配置：薄弱点智能出题（显示薄弱点数量，无薄弱点时温和提示并基于已学 / 基础知识点出题）/ 按指定章节出题，难度三档，题型组合三选一（混合 2 选择 + 1 主观 / 专项手写 2 主观 / 快速单选 4 选择），生成来源徽章；
+  - 选择题：选项即时标绿标红、展开解析、掌握度 `+4 / -6` 实时提示，答错可一键收入错题本（`skipPenalty: true`）；
+  - 主观题：手写画板 / 键盘文本双模式，Hint 可展开，主按钮“导出手写图并提交逐行批改”；
+  - 逐行批改报告：模式徽章、得分、掌握度变化、逐行步骤时间线（正确 / 错误定位 / 需完善）、整体错因、KaTeX 标准推导，支持把本次手写稿与批改收入错题本并跳转 `/mistakes`；
+  - 本轮测验总结条：正确率、平均得分、答对题数与掌握度净变化，“再来一组（巩固薄弱点）”与“提升难度挑战”。
 
 ---
 
@@ -91,41 +87,36 @@
 
 ### 3.1 构建与静态检查
 
-- `npm run build`：TypeScript 编译与 Vite 生产构建通过，零错误；仅 KaTeX 相关 chunk 大于 500 kB 的非阻塞提示。
-- `npm run lint`：0 error；2 条 warning 与第 3 阶段一致（既有 `Settings.tsx` 状态同步提示、`AppContext.tsx` Fast Refresh 提示），本阶段新增代码零 warning。
+- `npm run build`：TypeScript 编译与 Vite 生产构建通过，零错误；仅保留 KaTeX 相关 chunk 大于 500 kB 的非阻塞提示。
+- `npm run lint`：0 error；2 条 warning 与第 4 阶段一致（既有 `Settings.tsx` 状态同步提示、`AppContext.tsx` Fast Refresh 提示），本阶段新增代码零 warning。
 
-### 3.2 错题闭环实测（浏览器）
+### 3.2 出题与逐行批改闭环实测（浏览器）
 
-- 进入 `/mistakes`，高数学科点击“加载示例错题图体验”，Canvas 示例试卷图正常显示。
-- 点击“AI 识别题目与错因分析”，出现“视觉演示结果”徽章与识别题干“求不定积分：∫ x cos x dx”，错因诊断与标准解析均为 KaTeX 正常渲染，无裸反斜杠。
-- 点击“收入错题本并扣减掌握度（-8 分）”，提示“已收录至错题本，关联知识点掌握度已更新”，列表变为“共 1 道，待复盘 1 道”，新卡片含 LaTeX 题干与“待复盘”状态。
-- 页面无红色报错；错题图片已写入 IndexedDB，刷新后仍可由 `imageKey` 异步加载。
+- 进入 `/quiz`，默认高等数学，出题配置保持“针对薄弱点智能出题 + 进阶 + 混合测验”，点击“开始出题”成功生成题目。
+- 第一道选择题选择 A 后点击“核对答案”，出现“回答正确 · 掌握度 +4 分”，解析以 KaTeX 正常渲染。
+- 主观题点击“填入示例手写推导” → “导出手写图并提交逐行批改”，出现“视觉演示模式 Mock · 62 / 100 · 掌握度 -6 分”，逐行步骤为：
+  - 正确：将 `tan x` 展开为 `x + x³/3 + o(x³)`；
+  - 错误定位：`tan x - x = x³/3` 漏写余项 `o(x³)`；
+  - 需完善：极限结论 `1/3` 正确但缺少余项趋于 0 的说明。
+- 点击“将本次手写稿与逐行批改收入错题本”，按钮变为“已收入错题本”，并出现前往 `/mistakes` 的入口。
+- 打开 `/mistakes`，错题本出现该条记录（题干、知识点“泰勒公式”、手写原图缩略图），页面无红色报错。
 
-### 3.3 课堂总结闭环实测（浏览器）
-
-- 切换到“课堂总结与公式速查卡”，点击“填入本学科示例课堂文本”，文本框载入清洗后的字幕文本。
-- 点击“提炼知识大纲与公式速查卡”，生成：核心知识大纲 5 条、公式速查卡 4 张（牛顿—莱布尼茨公式、定积分换元、分部积分、反常积分定义）、高频考点 3 项。
-- 历史课堂总结由 0 条增至 1 条，标题为“定积分的换元法与分部积分 · 课堂总结”；复制公式按钮可用，页面无红色报错。
-
-### 3.4 安全与排版复查
+### 3.3 安全与排版复查
 
 - `fetch(` 全仓检索仅命中 `src/services/aiClient.ts` 的统一 `safeFetch`。
-- 未发现硬编码 API Key；未引入 `pdfjs-dist` 或外部知识库；直角引号检索为 0。
-- 本机未配置真实 Qwen-VL / DeepSeek Key，未进行真实扣费联调；未配置 Key 的降级链路已完整实测。
+- 未发现硬编码 API Key；未引入 `pdfjs-dist`、外部知识库或第三方绘图库；直角引号检索为 0。
+- 本机未配置真实 DeepSeek / Qwen-VL Key，未进行真实扣费联调；未配置 Key 的降级链路已完整实测。
 
 ---
 
 ## 四、主要改动文件
 
 - `src/types/study.ts`
-- `src/lib/storage.ts`
-- `src/lib/mediaDb.ts`（新增）
-- `src/lib/imageUtils.ts`（新增）
-- `src/lib/subtitle.ts`（新增）
-- `src/data/module4Demo.ts`（新增）
-- `src/services/aiClient.ts`
 - `src/store/AppContext.tsx`
-- `src/pages/Mistakes.tsx`
+- `src/services/aiClient.ts`
+- `src/data/module5Demo.ts`（新增）
+- `src/components/HandwritingPad.tsx`（新增）
+- `src/pages/QuizMe.tsx`
 - `PROJECT_NOTES.md`
 - `docs/collab/TRAE_REPORT.md`
 
@@ -133,17 +124,18 @@
 
 ## 五、给 Reviewer 的复核建议
 
-1. 配置真实 Qwen-VL Key 并关闭视觉演示模式，上传试卷照片，确认识别来源徽章切换为“Qwen-VL 实时识图”，并检查返回的 `knowledgeIds` 是否全部来自当前学科大纲。
-2. 反复切换同一错题的“已掌握 / 待复盘”，核对关联知识点分数始终 `+6 / -6` 对称，`masteredBonusApplied` 正确记录。
-3. 在个人账号未摸底状态收录错题，确认对应知识点被标记已学、分数降至 15 分并出现在首页薄弱列表。
-4. 上传超过 12000 字的 `.srt` 文件，确认温和截断提示且提炼不报错；上传 PDF 应被明确拒绝。
-5. 切换英语 CET-4 / CET-6 / IELTS 与两个本地账号，确认错题与课堂总结数据完全隔离。
-6. 模块 6 打包前再统一处理 KaTeX chunk 拆包与既有 lint warning，本阶段未做无关重构。
+1. 在平板或触摸屏笔记本上用真实触屏笔书写：首次落笔后确认工具栏出现“已识别触屏笔 · 防误触已开启”，手掌贴屏不产生笔迹、页面不滚动。
+2. 反复切换“横线 / 方格 / 纯白”底纸、窗口缩放与画布加高，确认已写笔迹不丢失、橡皮擦不会擦掉底纸网格。
+3. 反复切换同一错题的“已掌握 / 待复盘”，确认 92 分等封顶场景下掌握度严格对称回退（不再固定 -6）。
+4. 关闭“防手掌误触”后用触屏手机手指书写，确认可正常草稿。
+5. 配置真实 Qwen-VL Key 并关闭视觉演示模式，导出手写图，确认徽章切换为“Qwen-VL 实时批改”，步骤状态全部合法。
+6. 切换金融学、英语 CET-4 / CET-6 / IELTS 与不同难度、不同题型组合，确认出题与批改均正常，刷新后错题与掌握度持久保留。
+7. 模块 6 打包前统一处理 KaTeX chunk 拆包与既有 lint warning，本阶段未做无关重构。
 
 ---
 
 ## 六、本次未做（严格遵守阶段边界）
 
-- 未实现“出题考考我”、平板触屏笔手写画板或逐行批改。
-- 未集成 PWA、Electron 或 Windows 安装包。
+- 未集成 PWA manifest / service worker、Electron 主进程或 Windows 安装包。
 - 未新增外部知识库、PDF 导入、真实 API Key 或任何新 npm 依赖。
+- 未做 KaTeX 拆包优化。

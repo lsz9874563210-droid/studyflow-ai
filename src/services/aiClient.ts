@@ -12,6 +12,8 @@ import { decryptApiKey } from '@/lib/crypto'
 import { genId, isModelConfigured } from '@/data/defaults'
 import { generateDemoQuiz } from '@/data/diagnosticDemo'
 import { getDemoLectureSummary, getDemoMistakeAnalysis } from '@/data/module4Demo'
+import { generateDemoQuiz as generateModule5DemoQuiz, getDemoHandwritingGrade } from '@/data/module5Demo'
+import type { QuizTarget } from '@/data/module5Demo'
 import type { DiagnosticQuizParams } from '@/lib/diagnostic'
 import { buildLocalStudyPlan } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
@@ -19,7 +21,14 @@ import type {
   DiagnosticQuestion,
   EnglishDirection,
   FormulaItem,
+  HandwritingGradeResult,
+  HandwritingStepFeedback,
+  HandwritingStepStatus,
   ModelConfig,
+  QuizDifficulty,
+  QuizMode,
+  QuizQuestion,
+  QuizTypePreset,
   StudyPlan,
   StudyTask,
   SubjectId,
@@ -607,7 +616,7 @@ function buildMistakePrompt(params: MistakeAnalysisParams): string {
     '2. errorDiagnosis：逐条列出具体错因（分点，结合学生作答步骤）；',
     '3. standardSolution：标准解析与关键步骤，公式使用 LaTeX；',
     '4. knowledgeIds：关联知识点ID数组（1～3 个，只能来自上方清单）。',
-    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\\\int 应写为 \\\\\\\\int）。',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
     '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
     '{"recognizedLatex":"题干","errorDiagnosis":"错因","standardSolution":"标准解析","knowledgeIds":["知识点ID"]}',
   ]
@@ -719,7 +728,7 @@ function buildLecturePrompt(params: LectureSummaryParams): string {
     '3. outline：核心知识大纲，5～8 条有序要点；',
     '4. formulaItems：重要公式 / 核心结构速查卡片数组，每项含 name（名称）、latex（LaTeX 源码，不带 $ 包裹）、note（适用条件或使用提示）；英语学科请给出核心句型 / 写作模板 / 语法结构卡片；',
     '5. highFreqPoints：高频考点 / 易错点标签，3～6 条。',
-    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\\\int 应写为 \\\\\\\\int）。',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
     '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
     '{"title":"标题","chapterId":"章节ID","outline":["要点"],"formulaItems":[{"name":"名称","latex":"\\\\int f(x)\\\\,dx","note":"提示"}],"highFreqPoints":["考点"]}',
   ]
@@ -812,5 +821,407 @@ export async function summarizeLectureText(
     formulaItems: demo.formulaItems,
     highFreqPoints: demo.highFreqPoints,
     sourceType: 'demo',
+  }
+}
+
+/* ===================== 模块 5：自适应出题（DeepSeek 实时 + 演示题库兜底） ===================== */
+
+export interface AdaptiveQuizParams {
+  gradeLabel: string
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  mode: QuizMode
+  difficulty: QuizDifficulty
+  typePreset: QuizTypePreset
+  /** 本次出题允许使用的知识点范围（薄弱点或指定章节知识点） */
+  targets: QuizTarget[]
+}
+
+export interface AdaptiveQuizResult {
+  questions: QuizQuestion[]
+  /** 题目来源：DeepSeek 实时出题 / 演示题库 */
+  source: 'deepseek' | 'demo'
+}
+
+const QUIZ_DIFFICULTY_TEXT: Record<QuizDifficulty, string> = {
+  basic: '基础（概念辨析与直接套用公式）',
+  intermediate: '进阶（需要两步以上推理或公式变形）',
+  challenge: '挑战（综合应用、易错陷阱与多步推导）',
+}
+
+const QUIZ_TYPE_TEXT: Record<QuizTypePreset, string> = {
+  mixed: '2 道四选一单选题 + 1 道主观推导题',
+  subjective: '2 道主观推导题',
+  choice: '4 道四选一单选题',
+}
+
+function quotaOfPreset(preset: QuizTypePreset): { choice: number; subjective: number } {
+  if (preset === 'subjective') return { choice: 0, subjective: 2 }
+  if (preset === 'choice') return { choice: 4, subjective: 0 }
+  return { choice: 2, subjective: 1 }
+}
+
+function buildAdaptiveQuizPrompt(params: AdaptiveQuizParams): string {
+  const scope = params.directionLabel
+    ? `${params.subjectLabel}（${params.directionLabel}）`
+    : params.subjectLabel
+  const targetList = params.targets
+    .map(
+      (item, index) =>
+        `${index + 1}. ${item.name}（章节：${item.chapterTitle}，知识点ID：${item.id}）`,
+    )
+    .join('\n')
+  return [
+    `你是一位经验丰富的${scope}出题老师，正在为${params.gradeLabel}学生设计自适应练习。`,
+    `出题模式：${params.mode === 'weak_points' ? '针对薄弱点智能出题' : '按指定章节出题'}。`,
+    `难度档位：${QUIZ_DIFFICULTY_TEXT[params.difficulty]}。`,
+    `题型组合：${QUIZ_TYPE_TEXT[params.typePreset]}。`,
+    '本次只能使用以下知识点出题，knowledgeId 必须严格从中选择，绝不超纲：',
+    targetList,
+    '出题要求：',
+    '1. 题干可含公式，公式统一用 $...$ 包裹的 LaTeX；',
+    '2. 选择题必须提供 4 个选项，answer 为正确选项索引（0~3），干扰项要对应真实易错点；',
+    '3. 主观推导题必须适合在草稿纸或手写画板上分步推导，referenceAnswer 给出核心步骤与最终结论，hint 给一句解题提示；',
+    '4. explanation 给出完整解析或标准推导；',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
+    '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
+    '{"questions":[{"type":"choice","difficulty":"basic","stem":"题干","options":["A","B","C","D"],"answer":0,"explanation":"解析","knowledgeId":"知识点ID"},{"type":"subjective","difficulty":"intermediate","stem":"题干","referenceAnswer":"核心步骤","explanation":"标准推导","hint":"提示","knowledgeId":"知识点ID"}]}',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+interface RawAdaptiveQuestion {
+  type?: unknown
+  difficulty?: unknown
+  stem?: unknown
+  options?: unknown
+  answer?: unknown
+  referenceAnswer?: unknown
+  explanation?: unknown
+  hint?: unknown
+  knowledgeId?: unknown
+  knowledgeName?: unknown
+}
+
+function normalizeAdaptiveQuestion(
+  raw: RawAdaptiveQuestion,
+  params: AdaptiveQuizParams,
+): QuizQuestion | null {
+  const type = raw.type === 'subjective' ? 'subjective' : raw.type === 'choice' ? 'choice' : null
+  const stem = asString(raw.stem).trim()
+  if (!type || !stem) return null
+
+  const difficulty: QuizDifficulty =
+    raw.difficulty === 'basic' || raw.difficulty === 'intermediate' || raw.difficulty === 'challenge'
+      ? raw.difficulty
+      : params.difficulty
+
+  const modelKId = asString(raw.knowledgeId).trim()
+  const modelKName = asString(raw.knowledgeName).trim()
+  const target =
+    params.targets.find((item) => item.id === modelKId) ??
+    (modelKName ? params.targets.find((item) => item.name === modelKName) : undefined)
+  if (!target) return null
+
+  const explanation = asString(raw.explanation).trim()
+
+  if (type === 'choice') {
+    const options = Array.isArray(raw.options)
+      ? raw.options.map((item) => asString(item)).filter((item) => item.length > 0)
+      : []
+    if (options.length < 2) return null
+    let answerIdx = -1
+    if (typeof raw.answer === 'number' && Number.isInteger(raw.answer)) {
+      answerIdx = raw.answer
+    } else if (typeof raw.answer === 'string' && /^\d+$/.test(raw.answer.trim())) {
+      answerIdx = parseInt(raw.answer.trim(), 10)
+    } else if (typeof raw.answer === 'string' && raw.answer.trim()) {
+      const idx = options.findIndex((option) => option.trim() === raw.answer)
+      if (idx >= 0) answerIdx = idx
+    }
+    if (answerIdx < 0 || answerIdx >= options.length) return null
+    return {
+      id: genId('quiz'),
+      type: 'choice',
+      difficulty,
+      stem,
+      options,
+      referenceAnswer: String(answerIdx),
+      explanation,
+      chapterId: target.chapterId,
+      chapterTitle: target.chapterTitle,
+      knowledgeId: target.id,
+      knowledgeName: target.name,
+    }
+  }
+
+  const referenceAnswer = asString(raw.referenceAnswer).trim() || explanation
+  if (!referenceAnswer) return null
+  const hint = asString(raw.hint).trim()
+  return {
+    id: genId('quiz'),
+    type: 'subjective',
+    difficulty,
+    stem,
+    referenceAnswer,
+    explanation: explanation || referenceAnswer,
+    hint: hint || undefined,
+    chapterId: target.chapterId,
+    chapterTitle: target.chapterTitle,
+    knowledgeId: target.id,
+    knowledgeName: target.name,
+  }
+}
+
+/**
+ * 自适应出题：DeepSeek 已配置且启用时实时生成，否则走演示题库。
+ * 解析失败、题量不足或知识点超纲时平滑降级，不向上抛错。
+ */
+export async function generateAdaptiveQuiz(
+  params: AdaptiveQuizParams,
+  deepseekConfig: ModelConfig,
+): Promise<AdaptiveQuizResult> {
+  const quota = quotaOfPreset(params.typePreset)
+  if (isModelConfigured(deepseekConfig) && params.targets.length > 0) {
+    try {
+      const raw = await chatDeepSeek(
+        deepseekConfig,
+        [{ role: 'user', content: buildAdaptiveQuizPrompt(params) }],
+        { temperature: 0.7, maxTokens: 4096 },
+      )
+      const parsed = extractJSON(raw)
+      const arrRaw = Array.isArray(parsed)
+        ? parsed
+        : (parsed as { questions?: unknown })?.questions
+      const arr: unknown[] = Array.isArray(arrRaw) ? arrRaw : []
+      const questions: QuizQuestion[] = []
+      for (const item of arr) {
+        const question = normalizeAdaptiveQuestion(item as RawAdaptiveQuestion, params)
+        if (question) questions.push(question)
+      }
+      const choiceCount = questions.filter((item) => item.type === 'choice').length
+      const subjectiveCount = questions.filter((item) => item.type === 'subjective').length
+      if (choiceCount < quota.choice || subjectiveCount < quota.subjective) {
+        throw new Error(
+          `有效题目数量不足（选择 ${choiceCount} 道 / 主观 ${subjectiveCount} 道）`,
+        )
+      }
+      const ordered = [
+        ...questions.filter((item) => item.type === 'choice').slice(0, quota.choice),
+        ...questions.filter((item) => item.type === 'subjective').slice(0, quota.subjective),
+      ]
+      return { questions: ordered, source: 'deepseek' }
+    } catch (err) {
+      console.warn('[generateAdaptiveQuiz] DeepSeek 出题失败，降级为演示题库：', err)
+    }
+  }
+
+  const questions = generateModule5DemoQuiz({
+    subjectId: params.subjectId,
+    direction: params.direction,
+    difficulty: params.difficulty,
+    typePreset: params.typePreset,
+    targets: params.targets,
+  })
+  return { questions, source: 'demo' }
+}
+
+/* ===================== 模块 5：手写 / 文本逐行批改 ===================== */
+
+export interface HandwritingGradeParams {
+  question: QuizQuestion
+  /** 画板导出的 PNG DataURL */
+  imageDataUrl: string
+  gradeLabel: string
+  subjectLabel: string
+  subjectId: SubjectId
+  direction?: EnglishDirection
+}
+
+export interface TextSubjectiveGradeParams {
+  question: QuizQuestion
+  answer: string
+  gradeLabel: string
+  subjectLabel: string
+  subjectId: SubjectId
+  direction?: EnglishDirection
+}
+
+function normalizeStepStatus(value: unknown): HandwritingStepStatus {
+  return value === 'correct' || value === 'error' || value === 'warning' ? value : 'warning'
+}
+
+function normalizeGradeResult(raw: unknown): HandwritingGradeResult {
+  const obj = raw as {
+    isCorrect?: unknown
+    score?: unknown
+    recognizedSteps?: unknown
+    errorSummary?: unknown
+    standardSolution?: unknown
+  }
+  const scoreRaw = Number(obj.score)
+  const score = Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : NaN
+  const stepsRaw = Array.isArray(obj.recognizedSteps) ? obj.recognizedSteps : []
+  const recognizedSteps: HandwritingStepFeedback[] = []
+  for (const value of stepsRaw) {
+    const item = value as { step?: unknown; status?: unknown; comment?: unknown }
+    const step = asString(item.step).trim()
+    const comment = asString(item.comment).trim()
+    if (!step || !comment) continue
+    recognizedSteps.push({ step, status: normalizeStepStatus(item.status), comment })
+    if (recognizedSteps.length >= 12) break
+  }
+  const errorSummary = asString(obj.errorSummary).trim()
+  const standardSolution = asString(obj.standardSolution).trim()
+  if (
+    !Number.isFinite(score) ||
+    recognizedSteps.length === 0 ||
+    !errorSummary ||
+    !standardSolution
+  ) {
+    throw new Error('返回 JSON 缺少 score / recognizedSteps / errorSummary / standardSolution')
+  }
+  return {
+    isCorrect: obj.isCorrect === true,
+    score,
+    recognizedSteps,
+    errorSummary,
+    standardSolution,
+    isDemo: false,
+  }
+}
+
+function buildHandwritingGradePrompt(params: HandwritingGradeParams): string {
+  return [
+    `你是一位严谨的${params.subjectLabel}阅卷老师，正在逐行批改${params.gradeLabel}学生的手写推导。`,
+    `题目：${params.question.stem}`,
+    `标准答案与核心步骤：${params.question.referenceAnswer}`,
+    '请先识别手写稿中的推导过程，再逐行判断每一步的正确性。',
+    '要求：',
+    '1. isCorrect：整体是否正确（关键步骤全部正确才算 true）；',
+    '2. score：0~100 的综合得分；',
+    '3. recognizedSteps：逐行批改数组，每项含 step（识别出的该行，公式用 $...$ 包裹）、status（correct / error / warning）、comment（中文点评）；',
+    '4. errorSummary：整体错因总结或改进建议；',
+    '5. standardSolution：标准推导过程，公式用 $...$ 或 $$...$$。',
+    '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
+    '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
+    '{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"$...$","status":"correct","comment":"点评"}],"errorSummary":"错因总结","standardSolution":"标准推导"}',
+  ].join('\n')
+}
+
+/**
+ * 手写稿逐行批改。
+ * - Qwen-VL 已配置且未强制演示 → 实时识图逐行批改；
+ * - 未配置 Key、开启视觉演示或请求失败 → 与题目强匹配的高保真 Mock。
+ */
+export async function gradeHandwritingAnswer(
+  params: HandwritingGradeParams,
+  qwenConfig: ModelConfig,
+  forceDemo = false,
+): Promise<HandwritingGradeResult> {
+  if (!forceDemo && isModelConfigured(qwenConfig)) {
+    try {
+      const raw = await callQwenVision(
+        qwenConfig,
+        params.imageDataUrl,
+        buildHandwritingGradePrompt(params),
+      )
+      return normalizeGradeResult(extractJSON(raw))
+    } catch (err) {
+      console.warn('[gradeHandwritingAnswer] Qwen-VL 批改失败，降级为视觉演示模式：', err)
+    }
+  }
+  return getDemoHandwritingGrade(params.question, params.subjectId, params.direction)
+}
+
+/** 简单字符二元组覆盖率，用于无 Key 时的本地文本作答评估 */
+function textOverlapRatio(answer: string, reference: string): number {
+  const norm = (text: string) =>
+    text
+      .replace(/[\s$\\{}]/g, '')
+      .replace(/[，。、；：！？,.;:!?（）()【】[\]"'`]/g, '')
+      .toLowerCase()
+  const a = norm(answer)
+  const r = norm(reference)
+  if (!a || !r) return 0
+  const grams = new Set<string>()
+  for (let i = 0; i + 2 <= r.length; i++) grams.add(r.slice(i, i + 2))
+  if (grams.size === 0) return 0
+  let hit = 0
+  const total = Math.max(1, a.length - 1)
+  for (let i = 0; i + 2 <= a.length; i++) {
+    if (grams.has(a.slice(i, i + 2))) hit++
+  }
+  return Math.min(1, hit / total)
+}
+
+/**
+ * 键盘文本作答批改（主观题可选作答方式）。
+ * 配置 DeepSeek 时逐条批改，无 Key 时走本地关键词覆盖率评估。
+ */
+export async function gradeTextSubjectiveAnswer(
+  params: TextSubjectiveGradeParams,
+  deepseekConfig: ModelConfig,
+): Promise<HandwritingGradeResult> {
+  const answer = params.answer.trim()
+  if (answer.length === 0) throw new Error('请先输入你的作答内容。')
+
+  if (isModelConfigured(deepseekConfig)) {
+    try {
+      const raw = await chatDeepSeek(
+        deepseekConfig,
+        [
+          {
+            role: 'user',
+            content: [
+              `你是一位严谨的${params.subjectLabel}阅卷老师，正在批改${params.gradeLabel}学生的文本作答。`,
+              `题目：${params.question.stem}`,
+              `标准答案与核心步骤：${params.question.referenceAnswer}`,
+              `学生作答：${answer}`,
+              '请按逐条要点批改，返回字段与要求：',
+              '1. isCorrect：整体是否正确；2. score：0~100；',
+              '3. recognizedSteps：逐条批改数组 { step, status: correct/error/warning, comment }；',
+              '4. errorSummary：错因总结或改进建议；5. standardSolution：标准答案要点。',
+              '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
+              '严格只返回 JSON：{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"要点","status":"correct","comment":"点评"}],"errorSummary":"总结","standardSolution":"标准答案"}',
+            ].join('\n'),
+          },
+        ],
+        { temperature: 0.2, maxTokens: 2048 },
+      )
+      return normalizeGradeResult(extractJSON(raw))
+    } catch (err) {
+      console.warn('[gradeTextSubjectiveAnswer] DeepSeek 批改失败，降级为本地演示批改：', err)
+    }
+  }
+
+  const ratio = textOverlapRatio(answer, params.question.referenceAnswer)
+  const isCorrect = ratio >= 0.45
+  const score = Math.max(45, Math.min(95, Math.round(50 + ratio * 45)))
+  return {
+    isCorrect,
+    score,
+    recognizedSteps: [
+      {
+        step: `你的作答：${answer.slice(0, 120)}${answer.length > 120 ? '…' : ''}`,
+        status: isCorrect ? 'correct' : 'error',
+        comment: isCorrect
+          ? '关键词与标准答案要点覆盖度较高，方向正确。'
+          : '与标准答案要点覆盖度偏低，建议对照标准步骤补充关键结论。',
+      },
+      {
+        step: `标准答案要点：${params.question.referenceAnswer}`,
+        status: 'warning',
+        comment: '请逐项核对公式符号、单位与最终结论是否一致。',
+      },
+    ],
+    errorSummary: isCorrect
+      ? '整体方向正确，建议再检查符号与细节表述，确保与标准推导完全一致。'
+      : '作答与标准答案要点差距较大，建议先看解析再独立重写一遍关键步骤。',
+    standardSolution: params.question.explanation || params.question.referenceAnswer,
+    isDemo: true,
   }
 }

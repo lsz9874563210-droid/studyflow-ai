@@ -289,6 +289,8 @@ export interface MistakeRecord {
   penaltyApplied?: number
   /** 标记已掌握时对每个关联知识点回升的分数 */
   masteredBonusApplied?: number
+  /** 标记已掌握时每个关联知识点实际增加的分数（封顶截断后精确回退依据） */
+  masteredDeltas?: Record<string, number>
   createdAt: string
 }
 
@@ -331,6 +333,84 @@ export interface LectureNote {
   /** 总结来源：DeepSeek 实时提炼 / 本地演示 */
   sourceType?: 'deepseek' | 'demo'
   createdAt: string
+}
+
+/* ===================== 出题考考我 / 手写逐行批改（模块 5） ===================== */
+
+/** 题目难度：基础 / 进阶 / 挑战 */
+export type QuizDifficulty = 'basic' | 'intermediate' | 'challenge'
+
+export const QUIZ_DIFFICULTY_LABELS: Record<QuizDifficulty, string> = {
+  basic: '基础',
+  intermediate: '进阶',
+  challenge: '挑战',
+}
+
+/** 出题模式：薄弱点智能出题 / 按指定章节出题 */
+export type QuizMode = 'weak_points' | 'chapter'
+
+export const QUIZ_MODE_LABELS: Record<QuizMode, string> = {
+  weak_points: '针对薄弱点智能出题',
+  chapter: '按指定章节出题',
+}
+
+/** 题型组合：混合测验 / 专项手写推导 / 快速单选 */
+export type QuizTypePreset = 'mixed' | 'subjective' | 'choice'
+
+export const QUIZ_TYPE_PRESET_LABELS: Record<QuizTypePreset, string> = {
+  mixed: '混合测验（2 选择 + 1 主观手写）',
+  subjective: '专项手写推导（2 主观）',
+  choice: '快速单选（4 选择）',
+}
+
+/** 单道自适应题目 */
+export interface QuizQuestion {
+  id: string
+  type: 'choice' | 'subjective'
+  difficulty: QuizDifficulty
+  /** 题干（支持 KaTeX） */
+  stem: string
+  /** 选择题 4 个选项 */
+  options?: string[]
+  /** 选择题为正确选项索引字符串 '0'..'3'；主观题为标准答案与核心步骤 LaTeX */
+  referenceAnswer: string
+  /** 完整解析（支持 KaTeX） */
+  explanation: string
+  /** 主观题可选解题提示 */
+  hint?: string
+  chapterId: string
+  chapterTitle: string
+  knowledgeId: string
+  knowledgeName: string
+}
+
+export type HandwritingStepStatus = 'correct' | 'error' | 'warning'
+
+export const HANDWRITING_STEP_LABELS: Record<HandwritingStepStatus, string> = {
+  correct: '正确',
+  error: '错误定位',
+  warning: '需完善',
+}
+
+/** 逐行推导批改的单个步骤 */
+export interface HandwritingStepFeedback {
+  /** 识别出的该行表达式 / 句子（支持 KaTeX） */
+  step: string
+  status: HandwritingStepStatus
+  /** 该行点评 */
+  comment: string
+}
+
+/** 手写稿 / 文本作答的逐行批改结果 */
+export interface HandwritingGradeResult {
+  isCorrect: boolean
+  /** 综合得分 0-100 */
+  score: number
+  recognizedSteps: HandwritingStepFeedback[]
+  errorSummary: string
+  standardSolution: string
+  /** 是否来自视觉演示模式 */
+  isDemo: boolean
 }
 
 /* ===================== 按账号隔离的学习状态存储 ===================== */

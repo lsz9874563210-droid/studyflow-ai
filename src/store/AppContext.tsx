@@ -61,10 +61,24 @@ interface AppContextValue {
     direction: EnglishDirection | undefined,
     taskId: string,
   ) => void
+  /**
+   * 出题考考我判分联动：答对 +4（封顶 95），答错 -6（保底 15）。
+   * 仅在某题首次判分时调用，返回实际掌握度变化值。
+   */
+  applyQuizOutcome: (
+    subjectId: SubjectId,
+    direction: EnglishDirection | undefined,
+    knowledgeId: string,
+    correct: boolean,
+  ) => number
 
   /* ---------- 错题本与课堂总结 ---------- */
   getMistakes: (subjectId?: SubjectId, direction?: EnglishDirection) => MistakeRecord[]
-  addMistakeRecord: (record: MistakeRecord, imageDataUrl?: string) => Promise<void>
+  addMistakeRecord: (
+    record: MistakeRecord,
+    imageDataUrl?: string,
+    options?: { skipPenalty?: boolean },
+  ) => Promise<void>
   updateMistakeStatus: (mistakeId: string, status: MistakeReviewStatus) => void
   deleteMistakeRecord: (mistakeId: string) => Promise<void>
   getLectureNotes: (subjectId?: SubjectId, direction?: EnglishDirection) => LectureNote[]
@@ -381,6 +395,49 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [updateCurrentStudy, activeAccount.isGuest, activeAccount.id],
   )
 
+  const applyQuizOutcome = useCallback(
+    (
+      subjectId: SubjectId,
+      direction: EnglishDirection | undefined,
+      knowledgeId: string,
+      correct: boolean,
+    ): number => {
+      const key = progressKey(subjectId, direction)
+      const baseNodes =
+        currentStudy().knowledgeByKey[key] ??
+        (activeAccount.isGuest
+          ? getDemoMastery(subjectId, direction)
+          : getAllKnowledge(subjectId, direction))
+      const node = baseNodes.find((item) => item.id === knowledgeId)
+      if (!node) return 0
+
+      const delta = correct
+        ? Math.max(0, Math.min(4, 95 - node.masteryScore))
+        : -Math.max(0, Math.min(6, node.masteryScore - 15))
+      if (delta === 0) return 0
+
+      const now = new Date().toISOString()
+      const nextNodes = baseNodes.map((item) => {
+        if (item.id !== knowledgeId) return item
+        const masteryScore = Math.max(0, Math.min(100, item.masteryScore + delta))
+        return {
+          ...item,
+          isLearned: true,
+          masteryScore,
+          isWeak: masteryScore < 60,
+          lastPracticedAt: now,
+        }
+      })
+
+      updateCurrentStudy((data) => ({
+        ...data,
+        knowledgeByKey: { ...data.knowledgeByKey, [key]: nextNodes },
+      }))
+      return delta
+    },
+    [currentStudy, updateCurrentStudy, activeAccount.isGuest],
+  )
+
   /* ---------- 错题本 ---------- */
 
   const getMistakes = useCallback(
@@ -399,16 +456,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 
   const addMistakeRecord = useCallback(
-    async (record: MistakeRecord, imageDataUrl?: string) => {
+    async (
+      record: MistakeRecord,
+      imageDataUrl?: string,
+      options: { skipPenalty?: boolean } = {},
+    ) => {
       let imageKey = record.imageKey
       if (!imageKey && imageDataUrl) {
         imageKey = genId('img')
         await saveMediaImage(imageKey, activeAccount.id, imageDataUrl)
       }
+      const skipPenalty = options.skipPenalty === true
       const penalty = 8
       const now = new Date().toISOString()
       updateCurrentStudy((data) => {
         const key = progressKey(record.subjectId, record.direction)
+        // 模块 5 已在判分时扣过掌握度，这里只归档错题，避免二次扣分
+        if (skipPenalty) {
+          return {
+            ...data,
+            mistakes: [
+              {
+                ...record,
+                accountId: activeAccount.id,
+                imageKey,
+                penaltyApplied: 0,
+              },
+              ...(data.mistakes ?? []),
+            ],
+          }
+        }
         // 未初始化该学科画像时，先从内置大纲（游客则用示例画像）初始化，再对关联知识点扣分
         const baseNodes =
           data.knowledgeByKey[key] ??
@@ -458,14 +535,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const key = progressKey(target.subjectId, target.direction)
         let nodes = data.knowledgeByKey[key]
         let masteredBonusApplied = target.masteredBonusApplied
+        let masteredDeltas = target.masteredDeltas
 
         if (nodes && target.knowledgeIds.length > 0) {
           const ids = new Set(target.knowledgeIds)
           const now = new Date().toISOString()
           if (willMaster && !wasMastered) {
+            const deltas: Record<string, number> = {}
             nodes = nodes.map((node) => {
               if (!ids.has(node.id)) return node
-              const masteryScore = Math.min(95, node.masteryScore + bonus)
+              const delta = Math.max(0, Math.min(bonus, 95 - node.masteryScore))
+              deltas[node.id] = delta
+              const masteryScore = Math.min(95, node.masteryScore + delta)
               return {
                 ...node,
                 masteryScore,
@@ -473,14 +554,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 lastPracticedAt: now,
               }
             })
+            masteredDeltas = deltas
             masteredBonusApplied = bonus
           } else if (!willMaster && wasMastered) {
-            const revert = target.masteredBonusApplied ?? 0
             nodes = nodes.map((node) => {
               if (!ids.has(node.id)) return node
+              const revert = masteredDeltas?.[node.id] ?? target.masteredBonusApplied ?? 0
               const masteryScore = Math.max(0, node.masteryScore - revert)
               return { ...node, masteryScore, isWeak: masteryScore < 60 }
             })
+            masteredDeltas = undefined
             masteredBonusApplied = 0
           }
         }
@@ -489,7 +572,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...data,
           mistakes: mistakes.map((item) =>
             item.id === mistakeId
-              ? { ...item, reviewStatus: status, masteredBonusApplied }
+              ? { ...item, reviewStatus: status, masteredBonusApplied, masteredDeltas }
               : item,
           ),
           ...(nodes ? { knowledgeByKey: { ...data.knowledgeByKey, [key]: nodes } } : {}),
@@ -567,6 +650,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      applyQuizOutcome,
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,
@@ -591,6 +675,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      applyQuizOutcome,
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,

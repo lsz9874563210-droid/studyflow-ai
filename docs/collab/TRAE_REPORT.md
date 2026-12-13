@@ -242,7 +242,7 @@
 
 ### 8.5 配置与安全隔离
 
-- 新增 `vercel.json`：`rewrites` 用 `/((?!api/).*)` 排除云函数路由，保证 SPA 回退不拦截 `/api/*`；`api/ai-proxy.ts` 的 `maxDuration` 设为 60 秒。
+- 新增 `vercel.json`：`rewrites` 用 `/((?!api/).*)` 排除云函数路由，保证 SPA 回退不拦截 `/api/*`；`api/ai-proxy.ts` 的 `maxDuration` 设为 60 秒。（线上默认改用 Cloudflare Pages，见第九章；`vercel.json` 保留为备选方案。）
 - 重写 `.env.example`：仅列变量名与用途注释，无任何真实值；`.gitignore` 已排除 `.env`、`.env.*`（保留 `.env.example`）。
 - 前端可见的 `VITE_PROXY_BASE_URL` 只用于桌面端复用已部署代理域名，本身不是密钥。
 - 云端同步快照与离线导出继续走白名单 + `stripSecrets`，公共体验密钥不在任何数据导出中。
@@ -262,4 +262,57 @@
 5. 出题页手写提交 → 批改徽标显示「Qwen-VL 实时批改（公共体验）」。
 6. 额度用尽后再操作 → 自动降级本地演示，并提示「今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用」。
 7. 在设置页「路演 / 评委通行码」填入与 `DEMO_PASSCODE` 一致的口令 → 徽章变为「公共免费真 AI（通行码已解锁）」，不再消耗额度。
+
+---
+
+## 九、部署迁移：Vercel → Cloudflare Pages（2026-12-13）
+
+### 9.1 迁移原因
+
+Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 Cloudflare Pages 托管。前端请求路径（同源 `/api/ai-proxy`）与三层回退逻辑完全不变，只替换服务端运行时。
+
+### 9.2 新增/调整文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `functions/api/ai-proxy.ts` | Cloudflare Pages Function，`onRequestGet` / `onRequestPost` / `onRequestOptions`，从 `context.env` 读取密钥 |
+| `public/_redirects`（未使用） | 未添加 catch-all 规则，避免 `/*` 吞掉 `/api/*` |
+| `public/_routes.json` | `include: ["/api/*"]`，仅 `/api/*` 进入 Functions，其余走静态资源 + Pages 自动 SPA 回退 |
+| `public/sw.js` | 同源 `/api/` 请求跳过缓存，保证额度查询实时 |
+| `api/ai-proxy.ts` + `vercel.json` | 保留为备选部署方案，行为与 Pages 版一致 |
+
+### 9.3 行为一致性
+
+| 能力 | Vercel 版 | Cloudflare Pages 版 |
+| --- | --- | --- |
+| 状态查询 | `GET ?action=status` | 同，额外返回 `platform: 'cloudflare-pages'` |
+| 转发目标 | DeepSeek / 阿里云百炼 | 同 |
+| 模型白名单 | `deepseek-chat`、`deepseek-reasoner`、`qwen-vl-plus`、`qwen-vl-max` | 同 |
+| 体积/长度上限 | 文本 `max_tokens ≤ 2048`、视觉请求体 ≤ 2MB、消息 ≤ 24 条 | 同 |
+| 限流维度 | `X-Forwarded-For` + 北京时间当日 | `CF-Connecting-IP` + 北京时间当日 |
+| 访客额度 / 全局熔断 | 8 / 3 与 150 / 50 | 同 |
+| 通行码 | `DEMO_PASSCODE` 放行且不占额度 | 同 |
+| 额度响应头 | `X-AI-Remaining` / `X-AI-Limit` / `X-AI-Bypass` / `X-AI-Channel` | 同 |
+| 超限响应 | HTTP 429 + 中文 JSON | 同 |
+
+> 说明：两版计数均存放在运行时内存（Vercel 为实例、Cloudflare 为 isolate），冷启动或 isolate 回收后会重置，属软性防滥用；密钥始终只存在于平台环境变量中。
+
+### 9.4 Cloudflare Pages 部署步骤
+
+1. Pages 项目连接 GitHub 仓库，框架预设选 Vite，构建命令 `npm run build`，输出目录 `dist`。
+2. Settings → Environment variables 填入 `DEEPSEEK_API_KEY`、`QWEN_API_KEY`，可选 `DEMO_PASSCODE`。
+3. 重新部署后访问 `https://<项目名>.pages.dev`：顶栏应显示「公共免费真 AI（今日余 8 次）」；`GET /api/ai-proxy?action=status` 可直接验证返回 JSON。
+4. 桌面安装包若需复用公共额度，构建时设置 `VITE_PROXY_BASE_URL=https://<项目名>.pages.dev`。
+
+### 9.5 SPA 回退与 /api 隔离
+
+- `public/_routes.json` 只把 `/api/*` 交给 Functions；其余路径（`/overview`、`/settings` 等深链）由 Pages 的自动 SPA 回退返回 `index.html`（项目中无 `404.html`，行为确定）。
+- 未使用 catch-all `_redirects`，从根本上避免 SPA 回退拦截 `/api/*`。
+- Service Worker 对同源 `/api/` 请求直接返回、不写缓存，避免额度状态被离线缓存覆盖。
+
+### 9.6 自检
+
+- `tsc -b`：零错误；`oxlint`：0 warnings / 0 errors；`vite build`：成功无告警。
+- `functions/api/ai-proxy.ts` 单独编译 + 本地冒烟：status 200 / 400 / 204 / 503 / 401（上游错误改写中文，额度递减）均符合预期。
+
 

@@ -372,6 +372,34 @@
 
 ---
 
+### 2026-12-13 · 部署方案切换：Vercel → Cloudflare Pages（同源代理无缝迁移）
+
+**切换原因**
+- Vercel 注册流程对国内手机号短信验证存在拦截，改用 Cloudflare Pages 部署在线版；前端请求路径与三层回退逻辑保持不变。
+
+**主要改动**
+- 新增 `functions/api/ai-proxy.ts`（Cloudflare Pages Functions）：
+  - 使用标准签名 `onRequestGet` / `onRequestPost` / `onRequestOptions`，从 `context.env` 读取 `DEEPSEEK_API_KEY`、`QWEN_API_KEY`、`DEMO_PASSCODE`；
+  - 完整复用 Vercel 版逻辑：GET `?action=status` 返回通道就绪状态与剩余额度（附 `platform: 'cloudflare-pages'`）；POST 分别转发 DeepSeek（`max_tokens ≤ 2048`）与阿里云百炼 Qwen-VL（请求体 ≤ 2MB、图片仅收 base64 DataURL）；
+  - 限流改为按 `CF-Connecting-IP` + 北京时间当日计数：访客文本 8 次/日、识图 3 次/日；单 isolate 全局熔断 150 / 50；通行码命中即放行且不占额度；超限返回 HTTP 429 + 中文提示；
+  - 响应头继续回传 `X-AI-Remaining` / `X-AI-Limit` / `X-AI-Bypass` / `X-AI-Channel`，并通过 `Access-Control-Expose-Headers` 暴露，前端额度徽章无需改动。
+- 新增 `public/_routes.json`：`include: ["/api/*"]`，仅让 `/api/*` 进入 Functions，其余路径交给静态资源与 Pages 自动 SPA 回退，**不会拦截 `/api/*`**。
+- `public/sw.js`：Service Worker 对同源 `/api/` 请求一律直连网络，避免 GET `?action=status` 被缓存导致剩余次数显示不刷新。
+- `.env.example`：变量名不变，注释补充“Cloudflare Pages 为主、Vercel 为备选”的填写位置说明。
+- 保留 `api/ai-proxy.ts` 与 `vercel.json` 作为备选部署方案，两套函数行为完全一致，前端无需区分。
+- 未新增任何 npm 依赖（Pages Functions 运行时由 Cloudflare 提供）。
+
+**Cloudflare Pages 部署配置（控制台）**
+- 构建命令：`npm run build`；输出目录：`dist`；框架预设：Vite。
+- 环境变量（Settings → Environment variables）：`DEEPSEEK_API_KEY`、`QWEN_API_KEY`、可选 `DEMO_PASSCODE`。
+- 前端可见的 `VITE_PROXY_BASE_URL` 仅在打 Electron 安装包时设置，指向 Pages 域名。
+
+**自检结果**
+- `tsc -b`：零错误；`oxlint`：0 warnings / 0 errors；`vite build`：成功无告警。
+- 对 `functions/api/ai-proxy.ts` 单独编译并做本地冒烟测试：status 200（含 `platform` 字段）、非法 action 400、OPTIONS 204、未配置密钥 503、非法 provider / 模型 / 消息 400、通行码解锁、上游 401 改写为中文提示且额度递减至 7，全部符合预期。
+
+---
+
 ## 二、第三方开源依赖清单
 
 > 版本为当前实际安装版本；开源协议以各包 `package.json` 声明为准。

@@ -3,7 +3,7 @@
  * 策略：
  * - 应用外壳与同源静态资源：Stale-While-Revalidate / Cache-First
  * - 页面导航：Network-First，断网时回退缓存 index.html
- * - 跨域请求（DeepSeek / 阿里云百炼 / Supabase 等）一律直连网络，绝不缓存
+ * - 跨域请求（DeepSeek / 阿里云百炼 / Supabase 等）与同源 /api/ 代理一律直连网络，绝不缓存
  */
 const SHELL_CACHE = 'studyflow-shell-v1'
 const RUNTIME_CACHE = 'studyflow-runtime-v1'
@@ -49,6 +49,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   // 跨域（大模型接口、Supabase 同步）始终走 Network-Only，不进缓存
   if (url.origin !== self.location.origin) return
+
+  // 同源服务端代理（公共体验额度查询与转发）必须实时走网络，绝不缓存
+  if (url.pathname.startsWith('/api/')) return
 
   if (request.mode === 'navigate') {
     event.respondWith(

@@ -1,85 +1,77 @@
 # TRAE 阶段工作报告
 
 > 项目：StudyFlow AI（极简 AI 学习助手）· 2026 TRAE AI 全国大学生创造力大赛
-> 阶段：模块 5（出题考考我 + 平板触屏笔防误触手写画板与逐行批改）
+> 阶段：模块 6（Supabase 免费云端账号与跨端同步 + 离线学习档案导入导出）
 > 日期：2026-12-13
 
 ---
 
 ## 一、阶段目标与范围
 
-依据 `AGENTS.md` 与 `docs/collab/NEXT_TASK.md`，本阶段完成：
+依据 `AGENTS.md` 与 `docs/collab/NEXT_TASK.md`（规格真源 `docs/collab/STAGE_6_CLOUD_SYNC.md`），本阶段完成：
 
-1. 2 项前置微修：真实 API Prompt 反斜杠转义示例、错题“已掌握”封顶截断后的精确对称回退。
-2. 模块 5 数据契约扩充与掌握度闭环：答对 +4（封顶 95）、答错 -6（保底 15），收错题不二次扣分。
-3. 统一 AI 服务层新增自适应出题、手写逐行批改、键盘文本批改，全部收口 `src/services/aiClient.ts`。
-4. 原生 HTML5 Canvas + Pointer Events 手写画板：触屏笔防手掌误触、压感笔锋、撤销重做、三种底纸、示例推导与 PNG 导出，零第三方绘图库。
-5. `/quiz` 完整考测工作台：学科 / 子方向、出题配置、选择题即时核对、主观题双作答模式、逐行批改报告与本轮总结。
+1. 1 项前置微修：手写画板默认 `penOnly = false`，兼顾手机手指开箱即画与平板触屏笔自动防误触。
+2. 引入 `@supabase/supabase-js`，实现零配置优雅降级的云端客户端与邮箱注册 / 登录 / 退出。
+3. 单表 JSONB 脱敏快照同步：登录拉取、1.5 秒防抖自动推送、手动立即同步、退出登录保留本地数据。
+4. API Key 安全隔离：上传 / 导出前强制脱敏，恢复时 100% 保留本机已加密 Key。
+5. `.studyflow.json` 离线学习档案一键导出 / 导入，作为跨设备迁移兜底。
+6. 顶栏同步状态胶囊、账号菜单云端区块、设置页两张新卡片。
 
-严格未进入模块 6（PWA manifest / service worker、Electron 主进程与 Windows 安装包、KaTeX 拆包），未引入外部知识库、PDF 解析或任何新 npm 依赖。
+严格未进入第 7 阶段（`vite-plugin-pwa`、Electron 主进程 / Windows NSIS 打包、KaTeX chunk 拆包）。
 
 ---
 
 ## 二、完成情况
 
-### 2.1 前置微修（2 项，完成）
+### 2.1 前置微修（完成）
 
 | 项目 | 位置 | 处理结果 |
 | --- | --- | --- |
-| Prompt 反斜杠示例多写一层 | `src/services/aiClient.ts` | 错题分析与课堂总结 Prompt 修正为 `（如 \int 应写为 \\int）`，与摸底出题 Prompt 一致，避免真实调用时诱导模型输出双反斜杠 |
-| 封顶截断后的精确回退 | `src/types/study.ts`、`src/store/AppContext.tsx` | `MistakeRecord` 新增 `masteredDeltas?: Record<string, number>`；切至 `mastered` 时逐知识点记录 `Math.max(0, Math.min(6, 95 - score))`，切回按该记录精确回退，兼容旧 `masteredBonusApplied` |
+| 手机手指开箱即画 | `src/components/HandwritingPad.tsx` | `penOnly` 默认值由 `true` 改为 `false`；首次检测到真实 `pointerType === 'pen'` 仍自动开启并显示“已识别触屏笔 · 防误触已开启”徽章 |
 
-### 2.2 数据契约与掌握度闭环（完成）
+### 2.2 依赖、SQL、环境变量与规范（完成）
 
-- `src/types/study.ts` 新增：
-  - `QuizDifficulty` / `QUIZ_DIFFICULTY_LABELS`、`QuizMode` / `QUIZ_MODE_LABELS`、`QuizTypePreset` / `QUIZ_TYPE_PRESET_LABELS`；
-  - `QuizQuestion`（题型、难度、题干、选项、标准答案、解析、提示、章节与知识点）；
-  - `HandwritingStepFeedback`、`HandwritingStepStatus` / `HANDWRITING_STEP_LABELS`、`HandwritingGradeResult`。
-- `src/store/AppContext.tsx` 新增 `applyQuizOutcome(subjectId, direction, knowledgeId, correct)`：
-  - 答对 `+4`（封顶 95，`>= 60` 解除薄弱）、答错 `-6`（保底 15，`< 60` 标记薄弱），同步 `lastPracticedAt`，返回实际变化值；
-  - 未初始化画像时从内置大纲（游客使用示例画像）初始化并标记 `isLearned`，首页概览与课表即时联动。
-- `addMistakeRecord(record, imageDataUrl?, options?: { skipPenalty?: boolean })`：
-  - 默认行为完全保留模块 4 的 `-8` 扣分；
-  - 模块 5 判分时已扣过掌握度，收录错题传 `skipPenalty: true`，只把画板 PNG 与批改详情写入 IndexedDB 与错题本。
+- 安装 `@supabase/supabase-js` 2.120.0（MIT），同步登记 `PROJECT_NOTES.md`。
+- 新增 `docs/supabase_schema.sql`：`public.user_study_snapshots` 单表 JSONB 快照，主键 `user_id` 级联删除，开启 RLS 并创建 select / insert / update 三条 `auth.uid() = user_id` 策略。
+- 新增 `.env.example`（仅空占位 `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`）；确认 `.gitignore` 已忽略 `.env`、`.env.*`、`*.local` 并放行 `.env.example`。
+- `AGENTS.md` 第 5 节更新为 7 个阶段（第 6 阶段云端同步，第 7 阶段 PWA + Electron 打包与参赛说明）。
 
-### 2.3 AI 服务层（完成）
+### 2.3 Supabase 客户端与零配置降级（完成）
 
-- `generateAdaptiveQuiz(params, deepseekConfig)`
-  - 按“薄弱点 / 指定章节 + 三档难度 + 三种题型组合”构造中文 Prompt，要求严格 JSON；
-  - 校验知识点必须来自本次目标范围、选择题选项与答案索引合法、题量符合组合；解析失败或题量不足自动降级演示题库并标注来源。
-- `gradeHandwritingAnswer(params, qwenConfig, forceDemo)`
-  - 未强制演示且 Qwen-VL 已配置时调用 `callQwenVision`，要求返回 `{ isCorrect, score, recognizedSteps, errorSummary, standardSolution }`；
-  - 校验得分区间、步骤状态与必填字段，失败或未配置时降级与当前主观题强匹配的逐行批改 Mock。
-- `gradeTextSubjectiveAnswer(params, deepseekConfig)`
-  - 键盘作答走 DeepSeek 逐条批改；无 Key 时用字符二元组覆盖率做本地关键词评估，保证纯电脑端同样顺手。
+- 新增 `src/lib/supabase.ts`：
+  - 优先级：环境变量 > 设置页手动填写（`studyflow_supabase_cfg_v1`）；
+  - `getSupabaseRuntimeConfig()`、`saveSupabaseRuntimeConfig()`、`isSupabaseConfigured()`、`getSupabaseClient()`；
+  - URL 非法或 Key 缺失时返回 `null` 不抛错；客户端按 `url::key` 签名缓存单例，配置变更自动重建。
 
-### 2.4 演示题库与逐行批改 Mock（完成）
+### 2.4 脱敏快照、缩略图压缩与安全合并（完成）
 
-- 新增 `src/data/module5Demo.ts`：
-  - 五个题库池（金融学、高等数学、英语 CET-4 / CET-6 / IELTS），每池 4 道选择 + 2 道主观推导，覆盖基础 / 进阶 / 挑战；
-  - 题目以“章节序号 + 知识点名称”运行时解析大纲真实 id，避免与 `curriculum` 硬耦合；
-  - 主观题内含逐行批改 Mock：正确步骤 ✓、典型易错步骤 ✗（漏负号、复利底数写错、逗号粘连、麦考利久期未除以 `(1+y)` 等）、结论待完善 ⚠，附带 KaTeX 标准推导；
-  - 按学科生成示例手写推导文本，供评委一键体验。
+- `src/lib/imageUtils.ts` 新增 `compressDataUrlThumbnail(dataUrl, maxEdge = 800, quality = 0.72)`：超过 180KB 或宽高超过 800px 时等比压缩为轻量 JPEG，失败返回空串。
+- 新增 `src/lib/snapshot.ts`：
+  - `StudyArchiveSnapshot`：`schemaVersion: 1`、`app: 'studyflow-ai'`、`updatedAt`、`profile`、`aiPreferences`、`studyData`、`thumbnails`；
+  - `buildSanitizedSnapshot`：`aiPreferences` 白名单构造 + JSON replacer 递归剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl`；错题按时间倒序读取 IndexedDB 原图并压缩，缩略图总预算 1.8MB；
+  - `validateSnapshot`：校验版本、应用标识、7 档年级与 `studyData` 字段，自动补齐空对象 / 空数组，非法文件抛出中文错误；
+  - `restoreThumbnailsToMediaDb`：仅在本地缺失 `imageKey` 时写入缩略图，不覆盖高清原图；
+  - `mergeAiPreferencesKeepKeys`：恢复 Base URL / 模型 / enabled / 演示模式，强制保留本机两个加密 Key。
 
-### 2.5 手写画板（完成，零第三方绘图库）
+### 2.5 云端认证与自动 / 手动双同步（完成）
 
-- 新增 `src/components/HandwritingPad.tsx`：
-  - Canvas 强制 `touch-action: none`，`pointerdown` 调用 `setPointerCapture`，快速运笔不断线；
-  - “防手掌误触（仅笔/鼠标）”开关：开启时忽略 `pointerType === 'touch'`，首次侦测到真实触屏笔自动开启并显示“已识别触屏笔 · 防误触已开启”徽章；关闭时手指、笔、鼠标均可书写；
-  - `devicePixelRatio` 缩放内部像素缓冲，`ResizeObserver` 检测宽度变化后按比例缩放矢量笔画点列并整体重绘，横竖屏与画布加高均不丢笔迹；
-  - 二次贝塞尔中点平滑；触屏笔 `pressure` 动态调线宽，鼠标按所选 2 / 3.5 / 5.5px 稳定绘制；
-  - 钢笔三档粗细、深黑 / 深蓝 / 批注红、笔画栈橡皮擦、撤销 / 重做、清空、纯白 / 横线 / 方格底纸、画布加高；
-  - 一键“填入示例手写推导”与“保存 PNG”；`exportPngDataUrl()` 以 2 倍分辨率合成纯白背景 + 高对比笔迹（不含底纸网格），提高视觉模型识字率。
+- 新增 `src/services/cloudSync.ts`：`getCloudSession`、`subscribeCloudAuth`、`signUpCloud`、`signInCloud`、`signOutCloud`、`pullCloudSnapshot`、`pushCloudSnapshot`；常见英文错误统一翻译为中文排查提示；`formatSyncLabel` 提供“刚刚 / N 分钟前 / N 小时前”等相对时间。
+- `src/types/study.ts`：`AccountProfile` 增加可选 `cloudUserId` / `cloudEmail` / `studyUpdatedAt`；`AccountStudyData` 增加可选 `updatedAt`。
+- `src/store/AppContext.tsx`：
+  - `updateCurrentStudy` 实质变更时刷新 `studyData.updatedAt`，无变更保持原引用；
+  - 登录 / 刷新恢复 Session：优先复用已绑定云账号的本地账号；未绑定个人账号自动关联；游客则新建独立本地学习账号，绝不污染游客数据；
+  - 双向同步比较 `updatedAt`，兼容旧数据无时间戳但已有内容时以本地为准；云端较新则应用快照并保留本机 Key；否则推送脱敏快照；
+  - 已登录时学习数据 / 昵称 / 年级实质变化后 1500ms 防抖自动推送；`isApplyingCloudRef` 抑制应用快照后的反向推送，`syncingRef` 避免并发，杜绝死循环；
+  - 退出登录仅清理云端会话与状态，保留全部本地数据与 API Key；
+  - `exportStudyArchive()` / `importStudyArchive(file)`：导出脱敏快照；导入校验后恢复学习数据与缩略图、合并模型偏好但保留本机 Key，并返回恢复数量汇总。
 
-### 2.6 考测工作台（完成）
+### 2.6 UI 接入（完成）
 
-- 重写 `src/pages/QuizMe.tsx`：
-  - 顶部三大学科与英语三子方向切换；
-  - 可折叠出题配置：薄弱点智能出题（显示薄弱点数量，无薄弱点时温和提示并基于已学 / 基础知识点出题）/ 按指定章节出题，难度三档，题型组合三选一（混合 2 选择 + 1 主观 / 专项手写 2 主观 / 快速单选 4 选择），生成来源徽章；
-  - 选择题：选项即时标绿标红、展开解析、掌握度 `+4 / -6` 实时提示，答错可一键收入错题本（`skipPenalty: true`）；
-  - 主观题：手写画板 / 键盘文本双模式，Hint 可展开，主按钮“导出手写图并提交逐行批改”；
-  - 逐行批改报告：模式徽章、得分、掌握度变化、逐行步骤时间线（正确 / 错误定位 / 需完善）、整体错因、KaTeX 标准推导，支持把本次手写稿与批改收入错题本并跳转 `/mistakes`；
-  - 本轮测验总结条：正确率、平均得分、答对题数与掌握度净变化，“再来一组（巩固薄弱点）”与“提升难度挑战”。
+- `TopBar`：新增同步状态胶囊（仅本地模式 / 同步中 / 已同步 · 相对时间 / 同步失败点此重试），点击直达 `/settings?section=cloud`。
+- `AccountSwitcher`：底部新增“云端账号（跨端同步）”区块，未登录跳转设置页，已登录展示邮箱、状态徽章、立即同步与退出登录。
+- `Settings`：
+  - 卡片 A“云端账号与跨端同步（Supabase）”：API Key 安全提示条、未配置温和说明与可折叠连接表单、登录 / 注册表单（加载态与中文错误）、已登录邮箱 / 状态 / 上次同步 / 立即同步 / 退出登录；
+  - 卡片 B“离线学习档案备份与迁移（.studyflow.json）”：一键导出带日期文件名、一键导入、恢复汇总、游客导入提醒与错误提示。
 
 ---
 
@@ -88,35 +80,50 @@
 ### 3.1 构建与静态检查
 
 - `npm run build`：TypeScript 编译与 Vite 生产构建通过，零错误；仅保留 KaTeX 相关 chunk 大于 500 kB 的非阻塞提示。
-- `npm run lint`：0 error；2 条 warning 与第 4 阶段一致（既有 `Settings.tsx` 状态同步提示、`AppContext.tsx` Fast Refresh 提示），本阶段新增代码零 warning。
+- `npm run lint`：0 error；2 条 warning 均为既有 `Settings.tsx` 状态同步提示与 `AppContext.tsx` Fast Refresh 提示，本阶段新增代码零 warning。
 
-### 3.2 出题与逐行批改闭环实测（浏览器）
+### 3.2 零配置优雅降级实测（浏览器）
 
-- 进入 `/quiz`，默认高等数学，出题配置保持“针对薄弱点智能出题 + 进阶 + 混合测验”，点击“开始出题”成功生成题目。
-- 第一道选择题选择 A 后点击“核对答案”，出现“回答正确 · 掌握度 +4 分”，解析以 KaTeX 正常渲染。
-- 主观题点击“填入示例手写推导” → “导出手写图并提交逐行批改”，出现“视觉演示模式 Mock · 62 / 100 · 掌握度 -6 分”，逐行步骤为：
-  - 正确：将 `tan x` 展开为 `x + x³/3 + o(x³)`；
-  - 错误定位：`tan x - x = x³/3` 漏写余项 `o(x³)`；
-  - 需完善：极限结论 `1/3` 正确但缺少余项趋于 0 的说明。
-- 点击“将本次手写稿与逐行批改收入错题本”，按钮变为“已收入错题本”，并出现前往 `/mistakes` 的入口。
-- 打开 `/mistakes`，错题本出现该条记录（题干、知识点“泰勒公式”、手写原图缩略图），页面无红色报错。
+- 未配置 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` 启动：顶栏显示灰色“仅本地模式”胶囊；设置页出现“未配置云端同步服务，当前使用本地存储模式”与可折叠配置表单；页面无红色报错，浏览器控制台无 error 级别输出。
+- 离线档案卡片显示“导出学习档案”“导入学习档案”按钮，原有 1~5 模块页面可正常访问。
 
-### 3.3 安全与排版复查
+### 3.3 脱敏与 API Key 安全隔离实测
+
+- 在 DeepSeek 卡片保存假 Key `sk-local-test-do-not-leak` 后点击导出，页面提示“学习档案已导出，已自动剥离模型 API Key，可安全跨设备迁移”。
+- 使用临时自检页直接调用 `buildSanitizedSnapshot`（构造包含 `encryptedApiKey`、旧版 `imageDataUrl` 与 `apiKey` 字段的账号与错题数据）：
+  - 快照 JSON 中 `sk-` 命中 `false`、`encryptedApiKey` 命中 `false`、`imageDataUrl` 命中 `false`；
+  - `mergeAiPreferencesKeepKeys` 后 DeepSeek 与 Qwen-VL 的本机密文 Key 均为 `true`（原样保留）；
+  - `validateSnapshot` 返回 `schemaVersion: 1` 与合法年级；自检页已在验证后删除。
+- 导入实测：先在 DeepSeek 填入 `sk-keep-me-local` 并保存，再导入测试档案，页面提示“已恢复 1 个学科进度、0 份课表、1 道错题、0 条课堂总结；本机已保存的模型 API Key 完好保留”；展开眼睛图标后 Key 仍为 `sk-keep-me-local`，未被档案空值覆盖。
+
+### 3.4 前置微修复测（浏览器）
+
+- 进入 `/quiz` 生成题目，主观题手写画板“防手掌误触（仅笔/鼠标）”默认灰色未选中；用鼠标在画布拖拽可直接书写并出现清晰笔迹，说明 `penOnly = false` 生效，同时未破坏触屏笔自动识别逻辑。
+
+### 3.5 安全与红线复查
 
 - `fetch(` 全仓检索仅命中 `src/services/aiClient.ts` 的统一 `safeFetch`。
-- 未发现硬编码 API Key；未引入 `pdfjs-dist`、外部知识库或第三方绘图库；直角引号检索为 0。
-- 本机未配置真实 DeepSeek / Qwen-VL Key，未进行真实扣费联调；未配置 Key 的降级链路已完整实测。
+- 未发现硬编码真实 Supabase URL / anon key 或模型 API Key；`git check-ignore` 确认 `.env.local` 被 `.gitignore:17` 命中。
+- 未引入 `pdfjs-dist`、外部知识库或第三方绘图库；直角引号检索为 0。
+- 本机未配置真实 Supabase 项目，云端注册 / 登录 / 真实推送未做实际联调；零配置降级与全部本地链路已完整实测。
 
 ---
 
 ## 四、主要改动文件
 
+- `.env.example`（新增）
+- `docs/supabase_schema.sql`（新增）
+- `AGENTS.md`
 - `src/types/study.ts`
+- `src/lib/supabase.ts`（新增）
+- `src/lib/snapshot.ts`（新增）
+- `src/lib/imageUtils.ts`
+- `src/services/cloudSync.ts`（新增）
 - `src/store/AppContext.tsx`
-- `src/services/aiClient.ts`
-- `src/data/module5Demo.ts`（新增）
-- `src/components/HandwritingPad.tsx`（新增）
-- `src/pages/QuizMe.tsx`
+- `src/components/HandwritingPad.tsx`
+- `src/components/layout/TopBar.tsx`
+- `src/components/layout/AccountSwitcher.tsx`
+- `src/pages/Settings.tsx`
 - `PROJECT_NOTES.md`
 - `docs/collab/TRAE_REPORT.md`
 
@@ -124,18 +131,18 @@
 
 ## 五、给 Reviewer 的复核建议
 
-1. 在平板或触摸屏笔记本上用真实触屏笔书写：首次落笔后确认工具栏出现“已识别触屏笔 · 防误触已开启”，手掌贴屏不产生笔迹、页面不滚动。
-2. 反复切换“横线 / 方格 / 纯白”底纸、窗口缩放与画布加高，确认已写笔迹不丢失、橡皮擦不会擦掉底纸网格。
-3. 反复切换同一错题的“已掌握 / 待复盘”，确认 92 分等封顶场景下掌握度严格对称回退（不再固定 -6）。
-4. 关闭“防手掌误触”后用触屏手机手指书写，确认可正常草稿。
-5. 配置真实 Qwen-VL Key 并关闭视觉演示模式，导出手写图，确认徽章切换为“Qwen-VL 实时批改”，步骤状态全部合法。
-6. 切换金融学、英语 CET-4 / CET-6 / IELTS 与不同难度、不同题型组合，确认出题与批改均正常，刷新后错题与掌握度持久保留。
-7. 模块 6 打包前统一处理 KaTeX chunk 拆包与既有 lint warning，本阶段未做无关重构。
+1. 按 `docs/collab/STAGE_6_CLOUD_SYNC.md` 第三节准备 Supabase 免费项目，执行 `docs/supabase_schema.sql`，将 URL / anon key 写入 `.env.local` 或设置页连接表单，实测注册、登录、刷新保持登录态。
+2. 电脑端完成摸底 / 排课 / 收录错题后，在平板或另一浏览器登录同一云端账号，确认拉取后课表、掌握度、错题与课堂总结一致，缩略图可正常显示。
+3. 登录后修改学科进度并等待约 1.5 秒，确认顶栏出现“同步中…”后变为“已同步”；点击“立即同步”与“退出登录”，确认不删除本地数据、不误清 API Key。
+4. 修改本机 API Key 后观察是否触发无意义云端推送（预期不触发，因为签名只比较学习数据 updatedAt、昵称与年级）。
+5. 导出 `.studyflow.json` 后搜索 `sk-`、`encryptedApiKey`，确认 0 命中；换空白账号导入，确认学习数据恢复且本机 Key 保留。
+6. 在手机浏览器用纯手指在 `/quiz` 画板直接书写，确认默认出墨；在平板用触屏笔落笔，确认自动点亮防误触徽章、手掌贴屏不产生笔迹。
+7. 第 7 阶段再统一处理 PWA manifest / service worker、Electron 主进程与 Windows 安装包、KaTeX chunk 拆包与既有 lint warning。
 
 ---
 
 ## 六、本次未做（严格遵守阶段边界）
 
 - 未集成 PWA manifest / service worker、Electron 主进程或 Windows 安装包。
-- 未新增外部知识库、PDF 导入、真实 API Key 或任何新 npm 依赖。
 - 未做 KaTeX 拆包优化。
+- 未配置真实 Supabase 项目进行扣费 / 网络联调，未上传任何真实学习数据到云端。

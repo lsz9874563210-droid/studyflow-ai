@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -17,6 +18,23 @@ import {
   saveStudyStore,
 } from '@/lib/storage'
 import { deleteAccountMedia, deleteMediaImage, saveMediaImage } from '@/lib/mediaDb'
+import { isSupabaseConfigured } from '@/lib/supabase'
+import {
+  buildSanitizedSnapshot,
+  mergeAiPreferencesKeepKeys,
+  restoreThumbnailsToMediaDb,
+  validateSnapshot,
+} from '@/lib/snapshot'
+import type { StudyArchiveSnapshot } from '@/lib/snapshot'
+import {
+  getCloudSession,
+  pullCloudSnapshot,
+  pushCloudSnapshot,
+  signInCloud,
+  signOutCloud,
+  signUpCloud,
+} from '@/services/cloudSync'
+import type { CloudUser } from '@/services/cloudSync'
 import { createEmptyAccountStudyData } from '@/types/study'
 import type {
   AccountProfile,
@@ -84,7 +102,25 @@ interface AppContextValue {
   getLectureNotes: (subjectId?: SubjectId, direction?: EnglishDirection) => LectureNote[]
   addLectureNote: (note: LectureNote) => void
   deleteLectureNote: (noteId: string) => void
+
+  /* ---------- Supabase 云端同步与离线档案 ---------- */
+  cloudConfigured: boolean
+  cloudUser: CloudUser | null
+  cloudStatus: CloudSyncStatus
+  lastSyncedAt: string | null
+  cloudError: string | null
+  cloudSignIn: (email: string, password: string) => Promise<void>
+  cloudSignUp: (email: string, password: string) => Promise<{ needsEmailConfirm: boolean }>
+  cloudSignOut: () => Promise<void>
+  /** 立即执行双向时间戳对比同步 */
+  syncNow: () => Promise<void>
+  /** 在设置页保存自定义 Supabase URL / Key 后重新检测连接状态 */
+  refreshSupabaseConfig: () => void
+  exportStudyArchive: () => Promise<StudyArchiveSnapshot>
+  importStudyArchive: (file: File) => Promise<{ summary: string }>
 }
+
+export type CloudSyncStatus = 'local' | 'syncing' | 'synced' | 'error'
 
 const AppContext = createContext<AppContextValue | null>(null)
 
@@ -99,9 +135,44 @@ function ensureGuest(store: AccountStore | null): AccountStore {
   return { activeAccountId: activeId, accounts: finalAccounts }
 }
 
+/** 云端同步变更签名：仅学习数据更新时间与昵称 / 年级变化才触发推送 */
+function accountSyncSignature(account: AccountProfile, data: AccountStudyData | undefined): string {
+  return `${data?.updatedAt ?? ''}|${account.nickname}|${account.grade}`
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [store, setStore] = useState<AccountStore>(() => ensureGuest(loadAccountStore()))
   const [studyStore, setStudyStore] = useState<StudyDataStore>(() => loadStudyStore())
+
+  /* ---------- 云端同步状态 ---------- */
+  const [cloudConfigured, setCloudConfigured] = useState<boolean>(() => isSupabaseConfigured())
+  const [cloudUser, setCloudUser] = useState<CloudUser | null>(null)
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('local')
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null)
+  const [cloudError, setCloudError] = useState<string | null>(null)
+
+  /** 最新状态引用，供异步同步流程读取，避免闭包拿到旧值 */
+  const storeRef = useRef(store)
+  const studyStoreRef = useRef(studyStore)
+  const cloudUserRef = useRef<CloudUser | null>(cloudUser)
+  /** 刚刚从云端 / 文件应用快照时置真，严禁反向触发自动推送形成死循环 */
+  const isApplyingCloudRef = useRef(false)
+  /** 同步进行中标记，避免手动与防抖推送并发 */
+  const syncingRef = useRef(false)
+  /** 最近一次成功同步的账号签名 */
+  const lastSyncedSignatureRef = useRef('')
+
+  useEffect(() => {
+    storeRef.current = store
+  }, [store])
+
+  useEffect(() => {
+    studyStoreRef.current = studyStore
+  }, [studyStore])
+
+  useEffect(() => {
+    cloudUserRef.current = cloudUser
+  }, [cloudUser])
 
   useEffect(() => {
     saveAccountStore(store)
@@ -121,12 +192,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return studyStore[activeAccount.id] ?? createEmptyAccountStudyData()
   }, [studyStore, activeAccount.id])
 
-  /** 以不可变方式更新当前账号的学习状态 */
+  /** 以不可变方式更新当前账号的学习状态，并自动刷新学习数据更新时间 */
   const updateCurrentStudy = useCallback(
     (mutator: (data: AccountStudyData) => AccountStudyData) => {
       setStudyStore((prev) => {
         const cur = prev[activeAccount.id] ?? createEmptyAccountStudyData()
-        return { ...prev, [activeAccount.id]: mutator(cur) }
+        const next = mutator(cur)
+        // 无实质变更时保持原引用，避免无意义刷新与云端推送
+        if (next === cur) return prev
+        return {
+          ...prev,
+          [activeAccount.id]: { ...next, updatedAt: new Date().toISOString() },
+        }
       })
     },
     [activeAccount.id],
@@ -633,6 +710,299 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [updateCurrentStudy],
   )
 
+  /* ---------- Supabase 云端同步 ---------- */
+
+  /** 把云端快照应用到指定本地账号：恢复学习数据与缩略图，并保留本机加密 API Key */
+  const applySnapshotToAccount = useCallback(
+    async (accountId: string, snapshot: StudyArchiveSnapshot): Promise<void> => {
+      // 先置标记，确保随后触发的防抖推送被判为“来自云端”而跳过
+      isApplyingCloudRef.current = true
+      await restoreThumbnailsToMediaDb(accountId, snapshot.thumbnails)
+      const nextStudy: AccountStudyData = {
+        ...snapshot.studyData,
+        updatedAt: snapshot.updatedAt,
+      }
+      setStudyStore((prev) => ({ ...prev, [accountId]: nextStudy }))
+      setStore((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((account) =>
+          account.id === accountId
+            ? {
+                ...account,
+                nickname: snapshot.profile.nickname,
+                grade: snapshot.profile.grade,
+                aiConfig: mergeAiPreferencesKeepKeys(account.aiConfig, snapshot.aiPreferences),
+                studyUpdatedAt: snapshot.updatedAt,
+                updatedAt: new Date().toISOString(),
+              }
+            : account,
+        ),
+      }))
+      lastSyncedSignatureRef.current = `${snapshot.updatedAt}|${snapshot.profile.nickname}|${snapshot.profile.grade}`
+    },
+    [],
+  )
+
+  /**
+   * 与云端同步指定账号。
+   * - bidirectional：先拉取，云端更新则应用，否则推送本地；
+   * - push：防抖自动推送，仅上传本地最新脱敏快照。
+   */
+  const syncWithAccount = useCallback(
+    async (
+      account: AccountProfile,
+      user: CloudUser,
+      mode: 'bidirectional' | 'push' = 'bidirectional',
+    ): Promise<void> => {
+      if (syncingRef.current) return
+      syncingRef.current = true
+      setCloudStatus('syncing')
+      setCloudError(null)
+      try {
+        const localData = studyStoreRef.current[account.id]
+        if (mode === 'bidirectional') {
+          const remote = await pullCloudSnapshot(user.id)
+          const hasLocalContent = Boolean(
+            localData &&
+              (Object.keys(localData.progressByKey).length > 0 ||
+                Object.keys(localData.knowledgeByKey).length > 0 ||
+                Object.keys(localData.plansByKey).length > 0 ||
+                localData.mistakes.length > 0 ||
+                localData.lectureNotes.length > 0),
+          )
+          const localUpdated = localData?.updatedAt ?? account.studyUpdatedAt ?? ''
+          if (
+            remote &&
+            (!hasLocalContent || (localUpdated !== '' && remote.updatedAt > localUpdated))
+          ) {
+            await applySnapshotToAccount(account.id, remote.payload)
+            setCloudStatus('synced')
+            setLastSyncedAt(new Date().toISOString())
+            return
+          }
+        }
+
+        const snapshot = await buildSanitizedSnapshot(
+          account,
+          localData ?? createEmptyAccountStudyData(),
+        )
+        await pushCloudSnapshot(user.id, snapshot)
+        lastSyncedSignatureRef.current = `${snapshot.updatedAt}|${account.nickname}|${account.grade}`
+        if (!localData?.updatedAt) {
+          setStudyStore((prev) => ({
+            ...prev,
+            [account.id]: {
+              ...(prev[account.id] ?? createEmptyAccountStudyData()),
+              updatedAt: snapshot.updatedAt,
+            },
+          }))
+        }
+        setStore((prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((item) =>
+            item.id === account.id ? { ...item, studyUpdatedAt: snapshot.updatedAt } : item,
+          ),
+        }))
+        setCloudStatus('synced')
+        setLastSyncedAt(new Date().toISOString())
+      } catch (err) {
+        setCloudStatus('error')
+        setCloudError(err instanceof Error ? err.message : '云端同步失败，请稍后重试。')
+      } finally {
+        syncingRef.current = false
+      }
+    },
+    [applySnapshotToAccount],
+  )
+
+  /**
+   * 为云端账号定位本地学习账号：
+   * 1. 已有绑定该云账号的本地账号 → 直接切换；
+   * 2. 当前为未绑定云账号的个人账号 → 关联该账号；
+   * 3. 当前为游客或已绑定其他云账号 → 新建独立本地学习账号，绝不污染游客演示数据。
+   */
+  const resolveCloudAccount = useCallback((user: CloudUser): AccountProfile => {
+    const prev = storeRef.current
+    const bound = prev.accounts.find((account) => account.cloudUserId === user.id)
+    if (bound) {
+      if (prev.activeAccountId !== bound.id) {
+        setStore((state) => ({ ...state, activeAccountId: bound.id }))
+      }
+      return bound
+    }
+
+    const active = prev.accounts.find((account) => account.id === prev.activeAccountId)
+    if (active && !active.isGuest && !active.cloudUserId) {
+      const linked: AccountProfile = {
+        ...active,
+        cloudUserId: user.id,
+        cloudEmail: user.email,
+        updatedAt: new Date().toISOString(),
+      }
+      setStore((state) => ({
+        ...state,
+        accounts: state.accounts.map((account) => (account.id === active.id ? linked : account)),
+      }))
+      return linked
+    }
+
+    const nickname = user.email ? user.email.split('@')[0] : '我的学习账号'
+    const created: AccountProfile = {
+      ...createAccount(nickname, active?.grade ?? 'undergrad_2'),
+      cloudUserId: user.id,
+      cloudEmail: user.email,
+    }
+    setStore((state) => ({
+      activeAccountId: created.id,
+      accounts: [...state.accounts, created],
+    }))
+    return created
+  }, [])
+
+  const cloudSignIn = useCallback(
+    async (email: string, password: string) => {
+      const user = await signInCloud(email, password)
+      cloudUserRef.current = user
+      setCloudUser(user)
+      const account = resolveCloudAccount(user)
+      await syncWithAccount(account, user)
+    },
+    [resolveCloudAccount, syncWithAccount],
+  )
+
+  const cloudSignUp = useCallback(
+    async (email: string, password: string) => {
+      const result = await signUpCloud(email, password)
+      if (!result.needsEmailConfirm && result.user) {
+        const sessionUser = (await getCloudSession()) ?? result.user
+        cloudUserRef.current = sessionUser
+        setCloudUser(sessionUser)
+        const account = resolveCloudAccount(sessionUser)
+        await syncWithAccount(account, sessionUser)
+      }
+      return { needsEmailConfirm: result.needsEmailConfirm }
+    },
+    [resolveCloudAccount, syncWithAccount],
+  )
+
+  const cloudSignOut = useCallback(async () => {
+    await signOutCloud()
+    cloudUserRef.current = null
+    setCloudUser(null)
+    setCloudStatus('local')
+    setLastSyncedAt(null)
+    setCloudError(null)
+    lastSyncedSignatureRef.current = ''
+  }, [])
+
+  const syncNow = useCallback(async () => {
+    const user = cloudUserRef.current
+    if (!user) return
+    const account = storeRef.current.accounts.find((item) => item.cloudUserId === user.id)
+    if (!account) return
+    await syncWithAccount(account, user)
+  }, [syncWithAccount])
+
+  const refreshSupabaseConfig = useCallback(() => {
+    setCloudConfigured(isSupabaseConfigured())
+  }, [])
+
+  const exportStudyArchive = useCallback(async (): Promise<StudyArchiveSnapshot> => {
+    const currentStore = storeRef.current
+    const account =
+      currentStore.accounts.find((item) => item.id === currentStore.activeAccountId) ??
+      activeAccount
+    const data = studyStoreRef.current[account.id] ?? createEmptyAccountStudyData()
+    return buildSanitizedSnapshot(account, data)
+  }, [activeAccount])
+
+  const importStudyArchive = useCallback(
+    async (file: File): Promise<{ summary: string }> => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(await file.text())
+      } catch {
+        throw new Error('文件不是合法的 JSON，请选择本应用导出的 .studyflow.json 学习档案。')
+      }
+      const snapshot = validateSnapshot(parsed)
+
+      const currentStore = storeRef.current
+      const account =
+        currentStore.accounts.find((item) => item.id === currentStore.activeAccountId) ??
+        activeAccount
+      const thumbnailCount = Object.keys(snapshot.thumbnails).length
+      await restoreThumbnailsToMediaDb(account.id, snapshot.thumbnails)
+
+      const nextStudy: AccountStudyData = {
+        ...snapshot.studyData,
+        updatedAt: new Date().toISOString(),
+      }
+      setStudyStore((prev) => ({ ...prev, [account.id]: nextStudy }))
+      setStore((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((item) =>
+          item.id === account.id
+            ? {
+                ...item,
+                // 游客账号保留演示昵称与年级，只恢复学习数据与模型偏好
+                nickname: item.isGuest ? item.nickname : snapshot.profile.nickname,
+                grade: item.isGuest ? item.grade : snapshot.profile.grade,
+                aiConfig: mergeAiPreferencesKeepKeys(item.aiConfig, snapshot.aiPreferences),
+                studyUpdatedAt: nextStudy.updatedAt,
+                updatedAt: new Date().toISOString(),
+              }
+            : item,
+        ),
+      }))
+      // 清空签名，允许自动推送到云端（若已登录）
+      lastSyncedSignatureRef.current = ''
+
+      const summary = `已恢复 ${Object.keys(snapshot.studyData.progressByKey).length} 个学科进度、${Object.keys(snapshot.studyData.plansByKey).length} 份课表、${snapshot.studyData.mistakes.length} 道错题、${snapshot.studyData.lectureNotes.length} 条课堂总结${thumbnailCount ? `，并补回 ${thumbnailCount} 张错题缩略图` : ''}；本机已保存的模型 API Key 完好保留。`
+      return { summary }
+    },
+    [activeAccount],
+  )
+
+  /** 已登录时：学习数据或昵称 / 年级实质变化后 1.5 秒防抖自动推送 */
+  useEffect(() => {
+    if (!cloudUser) return
+    if (isApplyingCloudRef.current) {
+      // 刚应用云端快照：消费标记并跳过本次推送，杜绝死循环
+      isApplyingCloudRef.current = false
+      return
+    }
+    const account = store.accounts.find((item) => item.id === store.activeAccountId)
+    if (!account || account.cloudUserId !== cloudUser.id) return
+    const data = studyStore[account.id]
+    if (accountSyncSignature(account, data) === lastSyncedSignatureRef.current) return
+    if (syncingRef.current) return
+
+    const timer = setTimeout(() => {
+      const latestAccount =
+        storeRef.current.accounts.find((item) => item.id === account.id) ?? account
+      void syncWithAccount(latestAccount, cloudUser, 'push')
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [studyStore, store.accounts, store.activeAccountId, cloudUser, syncWithAccount])
+
+  /** 刷新页面后恢复已有的云端会话并自动同步 */
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return
+    let cancelled = false
+    void (async () => {
+      const user = await getCloudSession()
+      if (!user || cancelled) return
+      cloudUserRef.current = user
+      setCloudUser(user)
+      const account = resolveCloudAccount(user)
+      await syncWithAccount(account, user)
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const value = useMemo<AppContextValue>(
     () => ({
       activeAccount,
@@ -658,6 +1028,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getLectureNotes,
       addLectureNote,
       deleteLectureNote,
+      cloudConfigured,
+      cloudUser,
+      cloudStatus,
+      lastSyncedAt,
+      cloudError,
+      cloudSignIn,
+      cloudSignUp,
+      cloudSignOut,
+      syncNow,
+      refreshSupabaseConfig,
+      exportStudyArchive,
+      importStudyArchive,
     }),
     [
       activeAccount,
@@ -683,6 +1065,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getLectureNotes,
       addLectureNote,
       deleteLectureNote,
+      cloudConfigured,
+      cloudUser,
+      cloudStatus,
+      lastSyncedAt,
+      cloudError,
+      cloudSignIn,
+      cloudSignUp,
+      cloudSignOut,
+      syncNow,
+      refreshSupabaseConfig,
+      exportStudyArchive,
+      importStudyArchive,
     ],
   )
 

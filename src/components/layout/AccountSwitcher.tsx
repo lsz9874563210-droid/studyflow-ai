@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Plus, UserRound, UserRoundX, Sparkles } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import {
+  ChevronDown,
+  Cloud,
+  Loader2,
+  LogOut,
+  Plus,
+  RefreshCw,
+  UserRound,
+  UserRoundX,
+  Sparkles,
+} from 'lucide-react'
 import { useApp } from '@/store/AppContext'
+import { formatSyncLabel } from '@/services/cloudSync'
 import { GRADE_LABELS } from '@/types/study'
 import type { GradeLevel } from '@/types/study'
 
@@ -15,7 +27,20 @@ const GRADE_OPTIONS: GradeLevel[] = [
 ]
 
 export function AccountSwitcher() {
-  const { activeAccount, accounts, setActiveAccount, createNewAccount, deleteAccount } = useApp()
+  const {
+    activeAccount,
+    accounts,
+    setActiveAccount,
+    createNewAccount,
+    deleteAccount,
+    cloudUser,
+    cloudStatus,
+    lastSyncedAt,
+    cloudError,
+    cloudSignOut,
+    syncNow,
+  } = useApp()
+  const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [nickname, setNickname] = useState('')
@@ -147,6 +172,73 @@ export function AccountSwitcher() {
               </div>
             </div>
           )}
+
+          <div className="my-1.5 h-px bg-border" />
+
+          {/* 云端账号（跨端同步） */}
+          <div className="px-1 pb-1">
+            <div className="px-1 py-1 text-xs font-medium uppercase tracking-wide text-text-subtle">
+              云端账号（跨端同步）
+            </div>
+            {cloudUser ? (
+              <div className="space-y-2 px-1 pt-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-sm text-text" title={cloudUser.email}>
+                    {cloudUser.email}
+                  </span>
+                  <span
+                    className={`chip shrink-0 ${
+                      cloudStatus === 'error'
+                        ? 'bg-danger-soft text-danger'
+                        : cloudStatus === 'syncing'
+                          ? 'bg-info-soft text-info'
+                          : 'bg-success-soft text-success'
+                    }`}
+                  >
+                    {cloudStatus === 'syncing'
+                      ? '同步中…'
+                      : cloudStatus === 'error'
+                        ? '同步失败'
+                        : `已同步 · ${formatSyncLabel(lastSyncedAt)}`}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary flex-1 px-2 py-1.5 text-xs"
+                    onClick={() => void syncNow()}
+                    disabled={cloudStatus === 'syncing'}
+                  >
+                    {cloudStatus === 'syncing' ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={13} />
+                    )}
+                    立即同步
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost px-2 py-1.5 text-xs"
+                    onClick={() => void cloudSignOut()}
+                  >
+                    <LogOut size={13} /> 退出登录
+                  </button>
+                </div>
+                {cloudError && <p className="text-xs leading-relaxed text-danger">{cloudError}</p>}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  navigate('/settings?section=cloud')
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-md px-2 py-2 text-sm font-medium text-accent hover:bg-accent-soft"
+              >
+                <Cloud size={15} /> 登录 / 注册云端同步
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

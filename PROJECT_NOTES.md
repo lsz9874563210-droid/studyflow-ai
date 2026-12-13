@@ -194,6 +194,62 @@
 - 安全复查：`fetch(` 全仓仅命中 `src/services/aiClient.ts` 的 `safeFetch`；无硬编码 API Key、无 `pdfjs-dist`、无直角引号、无新增第三方绘图库。
 - 本阶段未新增任何第三方 npm 包或外部素材。
 
+### 2026-12-13 · 第 6 阶段：Supabase 免费云端账号跨端同步 + 离线学习档案导入导出兜底
+
+**阶段目标**
+- 完成 1 项前置微修：手写画板 `penOnly` 默认改为 `false`，实现手机手指开箱即画、平板触屏笔落笔自动防误触、电脑鼠标畅通无阻。
+- 引入 Supabase 免费云端账号（邮箱注册 / 登录 / 退出），打通“登录拉取 + 1.5 秒防抖自动推送 + 手动立即同步”的跨端实时同步。
+- 严格遵守 API Key 安全红线：上传与导出前强制脱敏，恢复时 100% 保留本机已加密 API Key。
+- 内置 `.studyflow.json` 离线学习档案一键导出 / 导入，作为未配置 Supabase 或换设备时的兜底迁移方案。
+- 未配置 Supabase 时全站零报错、不阻塞，游客模式仍然免登录开箱可用。
+
+**完成内容**
+1. 安装并登记 `@supabase/supabase-js`（2.120.0，MIT），新增 `.env.example`（仅空占位）与 `docs/supabase_schema.sql`（单表 JSONB 快照 + 开启 RLS + select / insert / update 三条 `auth.uid() = user_id` 策略）。
+2. 新增 `src/lib/supabase.ts`：环境变量优先、设置页手动填写兜底（LocalStorage 键 `studyflow_supabase_cfg_v1`）；URL / Key 缺失或非法时 `getSupabaseClient()` 返回 `null` 绝不抛错；客户端按配置签名缓存单例，配置变更自动重建。
+3. `src/lib/imageUtils.ts` 新增 `compressDataUrlThumbnail`：超过 180KB 或宽高超过 800px 的错题 / 手写原图等比压缩为 JPEG 轻缩略图（默认最长边 800、质量 0.72），失败返回空串不阻塞同步。
+4. 新增 `src/lib/snapshot.ts`：
+   - `StudyArchiveSnapshot`（`schemaVersion: 1`、`app: 'studyflow-ai'`、`profile`、`aiPreferences`、`studyData`、`thumbnails`），云端 payload 与离线文件共用同一结构；
+   - `buildSanitizedSnapshot`：`aiPreferences` 逐字段白名单构造，最后再以 JSON replacer 递归剥离 `apiKey` / `encryptedApiKey` / 旧版 `imageDataUrl`；错题按时间倒序读取 IndexedDB 原图并按需压缩，缩略图总预算 1.8MB，超出后老错题仅同步文本与解析；
+   - `validateSnapshot`：校验版本、应用标识、学段年级 7 档枚举与 `studyData` 各字段，自动补齐空对象 / 空数组，非法文件抛出清晰中文错误；
+   - `restoreThumbnailsToMediaDb`：仅在本地缺失对应 `imageKey` 时写入缩略图，绝不覆盖本地高清原图；
+   - `mergeAiPreferencesKeepKeys`：恢复 Base URL / 模型 / enabled / 演示模式，强制保留本机两个 `encryptedApiKey`。
+5. 新增 `src/services/cloudSync.ts`：`getCloudSession` / `subscribeCloudAuth` / `signUpCloud` / `signInCloud` / `signOutCloud` / `pullCloudSnapshot` / `pushCloudSnapshot`；常见英文错误（账号密码错误、邮箱未确认、密码过短、已注册、网络失败、RLS 拒绝、表不存在、会话过期等）统一翻译为中文排查提示；提供同步时间相对描述 `formatSyncLabel`。
+6. 数据契约扩充：`AccountProfile` 增加可选 `cloudUserId` / `cloudEmail` / `studyUpdatedAt`；`AccountStudyData` 增加可选 `updatedAt`。
+7. `src/store/AppContext.tsx` 接入云同步状态机：
+   - 状态 `cloudConfigured / cloudUser / cloudStatus / lastSyncedAt / cloudError`；
+   - `updateCurrentStudy` 在发生实质变更时自动刷新 `studyData.updatedAt`，无变更保持原引用；
+   - 登录或刷新恢复 Session 时，已绑定云账号的本地账号直接切换；未绑定个人账号自动关联；游客则新建独立本地学习账号，绝不污染游客演示数据；
+   - 双向同步先比较 `updatedAt`（兼容旧数据无时间戳但已有学习内容时以本地为准），云端较新则应用快照、写回缩略图并保留本机 Key，本地较新或云端为空则推送脱敏快照；
+   - 已登录时学习数据 / 昵称 / 年级发生实质变化后 1.5 秒防抖自动推送；应用云端快照时通过 `isApplyingCloudRef` 抑制反向推送，杜绝同步死循环；`syncingRef` 避免手动与自动并发；
+   - 退出登录仅清理云端会话与状态，保留本机全部学习记录与 API Key；
+   - 新增 `exportStudyArchive` / `importStudyArchive(file)`：导入校验后恢复学习数据与缩略图，合并模型偏好但保留本机 API Key，返回恢复数量汇总。
+8. `TopBar` 新增云端同步状态胶囊：仅本地模式（灰）/ 同步中（旋转加载）/ 已同步 · 相对时间（绿，悬停显示具体时间）/ 同步失败（红，点击重试），点击直达设置页云同步卡片。
+9. `AccountSwitcher` 底部新增“云端账号（跨端同步）”区块：未登录显示登录 / 注册快捷入口；已登录展示邮箱、状态徽章、立即同步与退出登录。
+10. `Settings` 新增两张卡片：
+    - 卡片 A：安全提示条、未配置时的温和说明与可折叠 Supabase 连接表单（Project URL + Anon Key）、已配置未登录时的登录 / 注册表单、已登录时的邮箱 / 状态 / 上次同步时间 / 立即同步 / 退出登录；
+    - 卡片 B：一键导出 `studyflow-backup-YYYYMMDD.studyflow.json`（自动剥离 API Key）与一键导入恢复，展示恢复汇总、游客导入提醒与错误提示。
+11. `HandwritingPad` 的 `penOnly` 默认值改为 `false`，首次检测到真实触屏笔仍会自动开启并显示“已识别触屏笔 · 防误触已开启”徽章。
+12. 同步更新 `AGENTS.md` 第 5 节为 7 个阶段：第 6 阶段为云端同步与离线导入导出，第 7 阶段为 PWA + Electron Windows 打包与参赛说明文档。
+
+**解决的关键问题**
+- 云端推送死循环：应用云端快照时置 `isApplyingCloudRef`，防抖副作用消费标记后直接返回；同时用“学习数据 updatedAt + 昵称 + 年级”签名对比，避免仅修改 API Key 或无关状态触发推送。
+- 旧版本地数据没有 `updatedAt`：同步时判断学习内容是否为空，有内容则视为本地较新并推送，避免首次登录被较旧云端数据覆盖。
+- 大图撑爆快照：错题原图只同步压缩缩略图（总预算 1.8MB），超预算的老错题保留文本与解析；恢复时仅在本地缺失时写入，避免覆盖高清原图。
+- API Key 泄露风险：偏好白名单 + JSON replacer 递归剥离双重保险，从结构上保证快照不可能含 Key；恢复走 `mergeAiPreferencesKeepKeys`，Key 永远取自本机。
+- 未配置 Supabase 时阻塞：客户端返回 `null`，所有云方法平和返回 / 报中文提示，顶栏与设置页只展示“仅本地模式”，用户与游客全流程不受影响。
+
+**自检结果**
+- `npm run build`：TypeScript 编译与 Vite 生产构建零错误，仅保留 KaTeX 相关 chunk 体积提示（非阻塞）。
+- `npm run lint`：0 error；2 条 warning 均为既有 `Settings.tsx` 状态同步提示与 `AppContext.tsx` Fast Refresh 提示，本阶段新增代码零 warning。
+- 浏览器实测（未配置 Supabase）：
+  - 设置页出现“仅本地模式”胶囊、云端同步卡片（含未配置提示与配置表单）与离线档案卡片，页面与浏览器控制台均无红色报错；
+  - 在 DeepSeek 卡片保存假 Key `sk-local-test-do-not-leak` 后导出学习档案成功，提示“已自动剥离模型 API Key”；
+  - 用脱敏自检页对 `buildSanitizedSnapshot` 做结构验证：快照 JSON 中 `sk-`、`encryptedApiKey`、`imageDataUrl` 命中数均为 0，`mergeAiPreferencesKeepKeys` 后两个本机密文 Key 均原样保留，`validateSnapshot` 版本与年级校验通过；
+  - 先在 DeepSeek 填入 `sk-keep-me-local` 并保存，再导入测试档案，提示“已恢复 1 个学科进度、0 份课表、1 道错题、0 条课堂总结；本机已保存的模型 API Key 完好保留”，展开眼睛图标后 Key 仍为 `sk-keep-me-local`；
+  - `/quiz` 主观题手写画板“防手掌误触”默认灰色未选中，鼠标拖拽可直接写出笔迹，触屏笔检测逻辑保持不变。
+- 本机未配置真实 Supabase 项目，云端注册 / 登录 / 真实推送未做扣费联调；零配置降级、脱敏构建、离线导入导出与 Key 保留均已实测通过。
+- 安全复查：`fetch(` 全仓仅命中 `src/services/aiClient.ts` 的 `safeFetch`；无硬编码真实 Supabase URL / anon key 或模型 Key；`.env.local` 被 `.gitignore` 命中；无 `pdfjs-dist`；直角引号 0 处。
+
 ---
 
 ## 二、第三方开源依赖清单
@@ -208,6 +264,7 @@
 | lucide-react | 1.91.0 | 极简图标库 | ISC |
 | katex | 0.19.1 | 数学公式渲染（行内 / 块级 LaTeX） | MIT |
 | idb | 8.0.4 | IndexedDB 轻量封装（错题原图等大对象存储，本阶段正式启用） | ISC |
+| @supabase/supabase-js | 2.120.0 | Supabase 云端邮箱认证与 JSONB 学习快照读写（零配置时可降级为仅本地模式） | MIT |
 | tailwindcss | 4.3.5 | 原子化 CSS 框架 | MIT |
 | @tailwindcss/vite | 4.3.5 | Tailwind v4 的 Vite 插件 | MIT |
 | @types/katex | 0.16.8 | KaTeX 类型声明 | MIT |
@@ -230,7 +287,8 @@
    - 文本推理：DeepSeek（用户自带 API Key）。
    - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key；本阶段暂跳过充值，未填 Key 时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
    - 所有 API Key 仅在用户本机浏览器以轻量加密方式保存，**严禁硬编码进源码或提交 Git**，本项目源码不含任何真实密钥。
-5. **本地数据**：零后端，账号档案与配置存于浏览器 LocalStorage，错题原图等大对象存于 IndexedDB（`idb`），不随源码或 Git 提交。
+5. **云端同步服务**：Supabase 免费项目（用户自带 Project URL 与 anon public key，遵循 Supabase 服务条款）。仅存储与同步脱敏后的学习数据快照（进度、掌握度、课表、错题文本与轻缩略图、课堂总结、模型 Base URL / 模型名偏好），**绝不包含 DeepSeek / Qwen-VL 的 API Key**；所有表开启 RLS，仅允许 `auth.uid() = user_id` 读写本人数据。
+6. **本地数据**：零后端，账号档案与配置存于浏览器 LocalStorage，错题原图等大对象存于 IndexedDB（`idb`），不随源码或 Git 提交。离线学习档案由用户主动导出为 `.studyflow.json`，导出内容已自动脱敏。
 
 ---
 
@@ -241,7 +299,8 @@
 - [x] 模块 3：动态排课与学习概览
 - [x] 模块 4：错题试卷分析与课堂总结
 - [x] 模块 5：出题考考我与平板触屏笔手写批改
-- [ ] 模块 6：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
+- [x] 模块 6：Supabase 免费云端账号与跨端同步 + 离线档案导入导出
+- [ ] 模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
 
 ---
 

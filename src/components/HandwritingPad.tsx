@@ -186,7 +186,8 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
     const [color, setColor] = useState(INK_COLORS[0].value)
     const [penWidth, setPenWidth] = useState(PEN_WIDTHS[1].value)
     const [paper, setPaper] = useState<PaperKind>('lined')
-    const [penOnly, setPenOnly] = useState(true)
+    // 默认允许手指 / 鼠标直接书写；首次检测到真实触屏笔时自动开启防误触
+    const [penOnly, setPenOnly] = useState(false)
     const [penDetected, setPenDetected] = useState(false)
 
     const height = expanded ? 520 : 320

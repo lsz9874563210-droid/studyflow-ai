@@ -1,21 +1,35 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  CloudOff,
+  Download,
   Eye,
   EyeOff,
   Image as ImageIcon,
   Info,
   KeyRound,
   Loader2,
+  LogIn,
+  LogOut,
+  RefreshCw,
   Save,
+  ShieldCheck,
   Sparkles,
+  Upload,
+  UserPlus,
   Wand2,
   Zap,
 } from 'lucide-react'
 import { MathText } from '@/components/Math'
 import { encryptApiKey, decryptApiKey } from '@/lib/crypto'
 import { isModelConfigured } from '@/data/defaults'
+import { getSupabaseRuntimeConfig, saveSupabaseRuntimeConfig } from '@/lib/supabase'
+import { formatSyncLabel } from '@/services/cloudSync'
 import { useApp } from '@/store/AppContext'
 import {
   mockVisionAnalysis,
@@ -36,8 +50,25 @@ const GRADE_OPTIONS: GradeLevel[] = [
 ]
 
 export function Settings() {
-  const { activeAccount, updateActiveAIConfig, updateActiveAccount } = useApp()
+  const {
+    activeAccount,
+    updateActiveAIConfig,
+    updateActiveAccount,
+    cloudConfigured,
+    cloudUser,
+    cloudStatus,
+    lastSyncedAt,
+    cloudError,
+    cloudSignIn,
+    cloudSignUp,
+    cloudSignOut,
+    syncNow,
+    refreshSupabaseConfig,
+    exportStudyArchive,
+    importStudyArchive,
+  } = useApp()
   const ai = activeAccount.aiConfig
+  const [searchParams] = useSearchParams()
 
   // DeepSeek 表单
   const [dsBase, setDsBase] = useState(ai.deepseek.baseUrl)
@@ -63,6 +94,36 @@ export function Settings() {
   const [nickname, setNickname] = useState(activeAccount.nickname)
   const [grade, setGrade] = useState<GradeLevel>(activeAccount.grade)
   const [profileSaved, setProfileSaved] = useState(false)
+
+  // 云端账号（Supabase）
+  const initialCloudCfg = getSupabaseRuntimeConfig()
+  const [cfOpen, setCfOpen] = useState(false)
+  const [supabaseUrl, setSupabaseUrl] = useState(initialCloudCfg.url)
+  const [supabaseKey, setSupabaseKey] = useState(initialCloudCfg.anonKey)
+  const [showSupabaseKey, setShowSupabaseKey] = useState(false)
+  const [cfSaved, setCfSaved] = useState<string | null>(null)
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin')
+  const [authEmail, setAuthEmail] = useState('')
+  const [authPassword, setAuthPassword] = useState('')
+  const [authLoading, setAuthLoading] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [authMessage, setAuthMessage] = useState<string | null>(null)
+
+  // 离线学习档案
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [exporting, setExporting] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [backupMessage, setBackupMessage] = useState<string | null>(null)
+  const [backupError, setBackupError] = useState<string | null>(null)
+
+  // 从顶栏 / 账号菜单跳转 ?section=cloud 时定位到云端同步卡片
+  useEffect(() => {
+    if (searchParams.get('section') === 'cloud') {
+      window.setTimeout(() => {
+        document.getElementById('cloud-sync')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 80)
+    }
+  }, [searchParams])
 
   // 切换账号时同步表单
   useEffect(() => {
@@ -161,6 +222,96 @@ export function Settings() {
     setProfileSaved(true)
     setTimeout(() => setProfileSaved(false), 2000)
   }
+
+  /* ---------- 云端账号与离线档案 ---------- */
+
+  function saveCloudConnection() {
+    saveSupabaseRuntimeConfig(supabaseUrl, supabaseKey)
+    refreshSupabaseConfig()
+    const configured = getSupabaseRuntimeConfig().source !== 'none'
+    setCfSaved(
+      configured
+        ? '连接信息已保存至本机（仅保存在当前浏览器，不会上传或提交 Git）。'
+        : '已保存，但连接仍不可用：URL 需以 http(s):// 开头，Anon Key 至少 20 位。',
+    )
+    setTimeout(() => setCfSaved(null), 5000)
+  }
+
+  async function handleCloudAuth(event: FormEvent) {
+    event.preventDefault()
+    setAuthLoading(true)
+    setAuthError(null)
+    setAuthMessage(null)
+    try {
+      if (authMode === 'signin') {
+        await cloudSignIn(authEmail, authPassword)
+        setAuthMessage('登录成功，已开始同步学习数据。')
+      } else {
+        const { needsEmailConfirm } = await cloudSignUp(authEmail, authPassword)
+        setAuthMessage(
+          needsEmailConfirm
+            ? '注册成功，请到邮箱点击确认链接后再登录（也可在 Supabase 控制台关闭 Confirm email）。'
+            : '注册成功并已登录，已开始同步学习数据。',
+        )
+      }
+      setAuthPassword('')
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : '操作失败，请稍后重试。')
+    } finally {
+      setAuthLoading(false)
+    }
+  }
+
+  async function handleExportArchive() {
+    setExporting(true)
+    setBackupError(null)
+    setBackupMessage(null)
+    try {
+      const snapshot = await exportStudyArchive()
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const now = new Date()
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `studyflow-backup-${stamp}.studyflow.json`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+      setBackupMessage('学习档案已导出，已自动剥离模型 API Key，可安全跨设备迁移。')
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : '导出失败，请稍后重试。')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setImporting(true)
+    setBackupError(null)
+    setBackupMessage(null)
+    try {
+      const { summary } = await importStudyArchive(file)
+      setBackupMessage(summary)
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : '导入失败，请检查文件是否为本应用导出的学习档案。')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const cloudStatusText =
+    cloudStatus === 'syncing'
+      ? '同步中…'
+      : cloudStatus === 'error'
+        ? '同步失败'
+        : cloudStatus === 'synced'
+          ? `已同步 · ${formatSyncLabel(lastSyncedAt)}`
+          : '仅本地模式'
 
   return (
     <div className="space-y-6">
@@ -407,6 +558,316 @@ export function Settings() {
             <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-text">
               <MathText text={mockOutput} />
             </pre>
+          </div>
+        )}
+      </section>
+
+      {/* 云端账号与跨端同步（Supabase） */}
+      <section className="card scroll-mt-20" id="cloud-sync">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <Cloud size={17} />
+            </div>
+            <div>
+              <h3 className="font-semibold text-text">云端账号与跨端同步（Supabase）</h3>
+              <p className="text-xs text-text-muted">电脑排课、平板触屏笔批改等多设备之间自动同步学习数据</p>
+            </div>
+          </div>
+          <span
+            className={`chip ${
+              cloudStatus === 'error'
+                ? 'bg-danger-soft text-danger'
+                : cloudStatus === 'syncing'
+                  ? 'bg-info-soft text-info'
+                  : cloudStatus === 'synced'
+                    ? 'bg-success-soft text-success'
+                    : 'bg-surface-2 text-text-muted'
+            }`}
+          >
+            {cloudStatusText}
+          </span>
+        </div>
+
+        <div className="mt-3 flex items-start gap-2 rounded-md bg-info-soft px-3 py-2.5 text-xs leading-relaxed text-info">
+          <ShieldCheck size={15} className="mt-0.5 shrink-0" />
+          <span>
+            仅同步学习进度、掌握度画像、课表、错题与课堂总结；DeepSeek 与 Qwen-VL 的 API Key
+            仅加密保存在本机，绝不上传云端。
+          </span>
+        </div>
+
+        {!cloudConfigured ? (
+          <>
+            <div className="mt-3 flex items-start gap-2 rounded-md bg-surface-2 px-3 py-2.5 text-sm">
+              <CloudOff size={16} className="mt-0.5 shrink-0 text-text-muted" />
+              <div>
+                <div className="font-medium text-text">
+                  未配置云端同步服务，当前使用本地存储模式
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
+                  不影响全部功能使用；配置免费的 Supabase 项目后即可跨设备自动同步。
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-secondary mt-3"
+              onClick={() => setCfOpen((value) => !value)}
+            >
+              {cfOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              配置 Supabase 连接（可选）
+            </button>
+            {cfOpen && (
+              <div className="mt-3 space-y-3 rounded-md border border-border bg-surface-2 p-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="label">Project URL</label>
+                    <input
+                      className="input font-mono text-xs"
+                      placeholder="https://xxxx.supabase.co"
+                      value={supabaseUrl}
+                      onChange={(e) => setSupabaseUrl(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Anon / Publishable Key</label>
+                    <div className="relative">
+                      <input
+                        type={showSupabaseKey ? 'text' : 'password'}
+                        className="input pr-10 font-mono text-xs"
+                        placeholder="粘贴 Supabase 的 anon public key"
+                        value={supabaseKey}
+                        onChange={(e) => setSupabaseKey(e.target.value)}
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSupabaseKey((value) => !value)}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-text-subtle hover:text-text"
+                        tabIndex={-1}
+                      >
+                        {showSupabaseKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs leading-relaxed text-text-muted">
+                  也可复制根目录 <span className="font-mono">.env.example</span> 为{' '}
+                  <span className="font-mono">.env.local</span> 填写环境变量；并在 Supabase SQL
+                  Editor 执行 <span className="font-mono">docs/supabase_schema.sql</span>{' '}
+                  创建数据表与 RLS 策略。
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" className="btn-primary" onClick={saveCloudConnection}>
+                    <Save size={15} /> 保存连接
+                  </button>
+                  {cfSaved && (
+                    <span className="inline-flex items-center gap-1 text-xs text-success">
+                      <Check size={13} /> {cfSaved}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        ) : !cloudUser ? (
+          <form className="mt-3 space-y-3" onSubmit={handleCloudAuth}>
+            <div className="inline-flex rounded-md border border-border p-0.5">
+              <button
+                type="button"
+                onClick={() => setAuthMode('signin')}
+                className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                  authMode === 'signin' ? 'bg-accent text-white' : 'text-text-muted hover:text-text'
+                }`}
+              >
+                登录
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('signup')}
+                className={`rounded px-3 py-1 text-xs font-medium transition-colors ${
+                  authMode === 'signup' ? 'bg-accent text-white' : 'text-text-muted hover:text-text'
+                }`}
+              >
+                注册
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label">邮箱</label>
+                <input
+                  type="email"
+                  className="input text-sm"
+                  placeholder="you@example.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                />
+              </div>
+              <div>
+                <label className="label">密码（至少 6 位）</label>
+                <input
+                  type="password"
+                  className="input text-sm"
+                  placeholder="••••••"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+                  required
+                  minLength={6}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="submit" className="btn-primary" disabled={authLoading}>
+                {authLoading ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : authMode === 'signin' ? (
+                  <LogIn size={15} />
+                ) : (
+                  <UserPlus size={15} />
+                )}
+                {authMode === 'signin' ? '登录云端账号' : '注册云端账号'}
+              </button>
+              <span className="text-xs text-text-muted">
+                免登录游客模式依然可用，登录仅用于跨设备同步。
+              </span>
+            </div>
+            {authError && (
+              <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                <span>{authError}</span>
+              </div>
+            )}
+            {authMessage && (
+              <div className="flex items-start gap-2 rounded-md bg-success-soft px-3 py-2 text-sm text-success">
+                <Check size={16} className="mt-0.5 shrink-0" />
+                <span>{authMessage}</span>
+              </div>
+            )}
+          </form>
+        ) : (
+          <div className="mt-3 rounded-md border border-border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-medium text-text">{cloudUser.email}</div>
+                <div className="mt-0.5 text-xs text-text-muted">
+                  上次同步：
+                  {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString('zh-CN') : '尚未同步'}
+                </div>
+              </div>
+              <span
+                className={`chip ${
+                  cloudStatus === 'error'
+                    ? 'bg-danger-soft text-danger'
+                    : cloudStatus === 'syncing'
+                      ? 'bg-info-soft text-info'
+                      : 'bg-success-soft text-success'
+                }`}
+              >
+                {cloudStatusText}
+              </span>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void syncNow()}
+                disabled={cloudStatus === 'syncing'}
+              >
+                {cloudStatus === 'syncing' ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <RefreshCw size={15} />
+                )}
+                立即同步
+              </button>
+              <button type="button" className="btn-ghost" onClick={() => void cloudSignOut()}>
+                <LogOut size={15} /> 退出登录
+              </button>
+            </div>
+          </div>
+        )}
+
+        {cloudError && (
+          <div className="mt-3 flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+            <AlertCircle size={16} className="mt-0.5 shrink-0" />
+            <span>{cloudError}</span>
+          </div>
+        )}
+      </section>
+
+      {/* 离线学习档案备份与迁移 */}
+      <section className="card">
+        <div className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <Download size={17} />
+          </div>
+          <div>
+            <h3 className="font-semibold text-text">离线学习档案备份与迁移（.studyflow.json）</h3>
+            <p className="text-xs text-text-muted">
+              不登录云端也能一键备份全部学习数据，换设备时导入即可恢复
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-3">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => void handleExportArchive()}
+            disabled={exporting}
+          >
+            {exporting ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Download size={15} />
+            )}
+            导出学习档案
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+          >
+            {importing ? (
+              <Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Upload size={15} />
+            )}
+            导入学习档案
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(event) => void handleImportFile(event)}
+          />
+        </div>
+
+        <p className="mt-3 text-xs leading-relaxed text-text-muted">
+          导出文件会自动剥离全部模型 API Key，可安全跨设备迁移；导入时会完整保留本机已保存的
+          API Key，不会被档案中的空值覆盖。
+        </p>
+        {activeAccount.isGuest && (
+          <p className="mt-2 text-xs text-warning">
+            当前为游客账号，导入将写入游客账号；建议先在顶部切换处新建“我的学习账号”再导入。
+          </p>
+        )}
+        {backupMessage && (
+          <div className="mt-3 flex items-start gap-2 rounded-md bg-success-soft px-3 py-2 text-sm text-success">
+            <Check size={16} className="mt-0.5 shrink-0" />
+            <span>{backupMessage}</span>
+          </div>
+        )}
+        {backupError && (
+          <div className="mt-3 flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+            <AlertCircle size={16} className="mt-0.5 shrink-0" />
+            <span>{backupError}</span>
           </div>
         )}
       </section>

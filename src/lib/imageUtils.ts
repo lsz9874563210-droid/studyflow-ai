@@ -6,8 +6,7 @@
 import type { EnglishDirection, SubjectId } from '@/types/study'
 
 /** 把用户上传的图片等比缩放并压缩为 DataURL */
-export function compressImageFile(file: File, maxEdge = 1280, quality = 0.82): Promise<string> {
-  return new Promise((resolve, reject) => {
+export function compressImageFile(file: File, maxEdge = 1280, quality = 0.82): Promise<string> {  return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       reject(new Error('请上传图片文件（JPG / PNG / WebP）。'))
       return
@@ -39,6 +38,54 @@ export function compressImageFile(file: File, maxEdge = 1280, quality = 0.82): P
       reject(new Error('图片读取失败，请换一张图片重试。'))
     }
     img.src = objectUrl
+  })
+}
+
+/**
+ * 把已存在的图片 DataURL 压缩为轻量缩略图（用于云端 JSONB 快照与离线档案）。
+ * - 原图不超过 180KB 且宽高不超过 maxEdge 时原样返回，避免无意义重编码；
+ * - 读取失败返回空字符串，由调用方跳过该图，不阻塞整体同步。
+ */
+export function compressDataUrlThumbnail(
+  dataUrl: string,
+  maxEdge = 800,
+  quality = 0.72,
+): Promise<string> {
+  return new Promise((resolve) => {
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+      resolve('')
+      return
+    }
+    const img = new Image()
+    img.onload = () => {
+      try {
+        const needResize = Math.max(img.width, img.height) > maxEdge
+        const needCompress = dataUrl.length > 180 * 1024
+        if (!needResize && !needCompress) {
+          resolve(dataUrl)
+          return
+        }
+        const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
+        const width = Math.max(1, Math.round(img.width * scale))
+        const height = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve('')
+          return
+        }
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, width, height)
+        ctx.drawImage(img, 0, 0, width, height)
+        resolve(canvas.toDataURL('image/jpeg', quality))
+      } catch {
+        resolve('')
+      }
+    }
+    img.onerror = () => resolve('')
+    img.src = dataUrl
   })
 }
 

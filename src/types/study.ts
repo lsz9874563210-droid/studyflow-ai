@@ -86,6 +86,12 @@ export interface AccountProfile {
   grade: GradeLevel
   /** 本地加密存储的双模型配置 */
   aiConfig: AIConfig
+  /** 绑定的 Supabase 云端账号 id（可选） */
+  cloudUserId?: string
+  /** 绑定的云端账号邮箱（可选，仅用于展示） */
+  cloudEmail?: string
+  /** 学习数据最后更新时间（仅学习数据变更时刷新，避免改 API Key 误判为学习数据更新） */
+  studyUpdatedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -430,6 +436,8 @@ export interface AccountStudyData {
   mistakes: MistakeRecord[]
   /** 课堂总结与公式速查卡 */
   lectureNotes: LectureNote[]
+  /** 学习数据最后更新时间（ISO），用于云端时间戳对比同步 */
+  updatedAt?: string
 }
 
 export function createEmptyAccountStudyData(): AccountStudyData {

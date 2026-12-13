@@ -4,27 +4,31 @@
 
 ---
 
-## 第 4 阶段审查记录（2026-12-13）
+## 第 5 阶段审查记录（2026-12-13）
 
-- 审查对象：`main` 分支提交 `a58f024`（模块 4：新课进度同步微修 + 错题试卷分析与错题本 + 课堂内容与公式速查卡）
-- 总体结论：**高质量验收通过（IndexedDB 存图、图文双模型降级闭环、掌握度扣分/回升联动及安全规范全部达标；检出 2 处极小细节并入第 5 阶段前置微修）**
+- 审查对象：`main` 分支提交 `ba5205c`（模块 5：出题考考我 + 原生 HTML5 Canvas 触屏笔防误触手写画板与逐行批改）
+- 总体结论：**高质量验收通过（2 项前置微修全部落实，原生触屏笔画板与逐行批改闭环极佳，全仓安全与排版零违规；仅 1 处极小手机端默认体验细节并入第 6 阶段前置微修）**
 
 ### 1. 核对结果汇总
 
 | 检查项 | 结果 | 核对依据 |
 | --- | --- | --- |
-| 第 3 阶段前置微修 | 通过 | `AppContext.tsx` 的 `toggleStudyTask` 完成新课打卡时已同步推进 `progressByKey[key].currentChapterId` |
-| IndexedDB 存图与前端压缩 | 通过 | `mediaDb.ts` 规范使用 `idb` 建库并按 `accountId` 索引，删号触发 `deleteAccountMedia`，不支持环境降级内存 Map；`Mistakes.tsx` 落盘只存 `imageKey`，未将大图塞入 LocalStorage；`imageUtils.ts` 实现等比压缩与示例错题图绘制 |
-| 错题视觉分析与课堂总结 | 通过 | `aiClient.ts` 统一收口 `analyzeMistakeImage`（Qwen-VL 真实协议 + 暂跳过充值高保真分学科 Mock）与 `summarizeLectureText`（DeepSeek + 演示兜底）；`subtitle.ts` 清洗 `.srt / .txt / .md` 且明确拒绝 PDF |
-| 闭环联动 | 通过 | 收录错题自动扣 8 分（保底 15）并更新首页与课表薄弱画像；切至“已掌握”回升 6 分（封顶 95），切回对称回退 |
-| 安全、排版与构建 | 通过 | 全仓 0 硬编码 API Key、0 散落 `fetch`、0 PDF 残留、0 直角引号、0 KaTeX 双反斜杠瑕疵；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
+| 第 4 阶段 2 项前置微修 | 全部通过 | `aiClient.ts:619,731` 反斜杠转义示例已统一修正为 `（如 \int 应写为 \\int）`；`AppContext.tsx:543-568` 已通过 `masteredDeltas` 按节点精确记录并对称回退，彻底消除封顶截断多扣分 |
+| 原生触屏笔防误触画板 | 通过 | `HandwritingPad.tsx` 零第三方绘图库，采用原生 HTML5 Canvas + Pointer Events + `touch-action: none` + `setPointerCapture` + `getCoalescedEvents()` + DPR 缩放 + `ResizeObserver` 矢量重绘 + 独立离屏 `inkLayer` 合成纯白高对比 PNG，支持压感粗细、防误触、三色墨水、橡皮擦、撤销重做、三种底纸与一键示例手写推导 |
+| 自适应出题与逐行批改 | 通过 | `aiClient.ts` 统一收口 `generateAdaptiveQuiz`、`gradeHandwritingAnswer`（Qwen-VL + 强匹配逐行 Mock）、`gradeTextSubjectiveAnswer`；`module5Demo.ts` 覆盖金融学/高数/英语三子方向与三档难度 |
+| 闭环联动 | 通过 | `applyQuizOutcome` 实现答对 `+4`（封顶 95）/ 答错 `-6`（保底 15）；答错一键收入错题本传 `skipPenalty: true` 归档手写 PNG 到 IndexedDB 且不二次扣分 |
+| 安全、排版与构建 | 通过 | 全仓 0 硬编码 Key、0 散落 `fetch`、0 PDF 残留、0 直角引号、0 KaTeX 双反斜杠瑕疵；`npm run build` 零错误、`oxlint` 0 error（新增代码 0 warning） |
 
-### 2. 检出的 2 处小细节（列入第 5 阶段前置微修）
+### 2. 检出的 1 处极小体验优化（列入第 6 阶段前置微修）
 
-1. **真实 API Prompt 反斜杠示例多写了一层转义**：
-   - `src/services/aiClient.ts:610` 与 `src/services/aiClient.ts:722` 在 JS 单引号字符串中写了 `'（如 \\\\int 应写为 \\\\\\\\int）'`，运行态传给模型的是 `（如 \\int 应写为 \\\\int）`，真实调用 Qwen-VL / DeepSeek 时可能诱导模型输出多余双反斜杠导致 KaTeX 断行。应改为 `'（如 \\int 应写为 \\\\int）'`（对齐第 345 行写法）。
-2. **封顶截断后的错题掌握度精确对称回退**：
-   - `src/store/AppContext.tsx:465-486` 中，若某知识点原分高于 89（例如 92 分），切“已掌握”加分被 95 封顶（实际只加 3 分），但 `masteredBonusApplied` 记录了固定 6 分，切回“待复盘”会倒扣 6 分至 89 分。建议改为按知识点 ID 记录实际增量 `masteredDeltas?: Record<string, number>`（向后兼容旧 `masteredBonusApplied`），确保任意分数下绝对对称。
+- **手机纯手指开箱书写默认友好**：`src/components/HandwritingPad.tsx:189` 当前默认 `penOnly = true`。在电脑鼠标与 iPad 触屏笔下体验极佳，但若评委首次在无手写笔的手机浏览器直接用手指试画，容易误以为划不出墨。建议默认 `penOnly = false`，保持首次侦测到真实 `pointerType === 'pen'` 时自动切为 `true` 并点亮“已识别触屏笔 · 防误触已开启”徽章，实现手机手指开箱即画 + 平板触屏笔落笔自动防误触 + 电脑鼠标畅通无阻的三端通杀。
+
+---
+
+## 第 4 阶段审查记录（2026-12-13）
+
+- 审查对象：`main` 分支提交 `a58f024`（模块 4：错题试卷分析与课堂总结闭环）
+- 总体结论：**验收通过**（2 处微修已在 `ba5205c` 中全部修补完成）。
 
 ---
 

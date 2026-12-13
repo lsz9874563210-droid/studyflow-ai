@@ -22,7 +22,8 @@ import {
   type HandwritingPadHandle,
 } from '@/components/HandwritingPad'
 import { CURRICULUM_LIST, getAllKnowledge, getChapters } from '@/data/curriculum'
-import { genId, isModelConfigured } from '@/data/defaults'
+import { genId } from '@/data/defaults'
+import { isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
 import { getSampleHandwritingLines } from '@/data/module5Demo'
 import type { QuizTarget } from '@/data/module5Demo'
 import {
@@ -110,7 +111,7 @@ export function QuizMe() {
   const [configOpen, setConfigOpen] = useState(true)
 
   const [generating, setGenerating] = useState(false)
-  const [quizSource, setQuizSource] = useState<'deepseek' | 'demo' | null>(null)
+  const [quizSource, setQuizSource] = useState<'deepseek' | 'public' | 'demo' | null>(null)
   const [questions, setQuestions] = useState<QuizQuestion[]>([])
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -127,9 +128,8 @@ export function QuizMe() {
   const displayGrade =
     getLatestDiagnostic(subject, effDirection)?.survey.grade ?? activeAccount.grade
 
-  const qwenReady = isModelConfigured(activeAccount.aiConfig.qwenVision)
-  const visionDemoMode = !qwenReady || activeAccount.aiConfig.qwenVisionDemoMode
-  const deepseekReady = isModelConfigured(activeAccount.aiConfig.deepseek)
+  const aiSource = useAiRunSource(activeAccount.aiConfig)
+  const deepseekReady = aiSource.textMode !== 'demo'
 
   const activeChapterId = chapterId || chapters[0]?.id || ''
 
@@ -263,9 +263,13 @@ export function QuizMe() {
           ? '暂无薄弱点记录，已基于基础已学知识点为你出题；完成本轮后掌握度会立即联动。'
           : '本组题目已生成，选择题即时核对，主观题导出手写图后逐行批改。'
       setNotice(
-        result.source === 'demo' && offTargetCount > 0
-          ? `${baseNotice} 演示题库覆盖有限，其中 ${offTargetCount} 道来自同学科相邻章节。`
-          : baseNotice,
+        result.source === 'demo' && result.fallbackReason
+          ? `实时出题未成功（${result.fallbackReason}），已回退演示题库；请到“设置与模型配置”测试连通性或填入个人 API Key 后重试。`
+          : result.source === 'demo' && offTargetCount > 0
+            ? `${baseNotice} 演示题库覆盖有限，其中 ${offTargetCount} 道来自同学科相邻章节。`
+            : result.source === 'public'
+              ? `${baseNotice} 本次出题消耗 1 次公共免费体验额度。`
+              : baseNotice,
       )
     } catch (err) {
       setError(err instanceof Error ? err.message : '出题失败，请稍后重试。')
@@ -344,7 +348,7 @@ export function QuizMe() {
             direction: effDirection,
           },
           activeAccount.aiConfig.qwenVision,
-          visionDemoMode,
+          isVisionForcedDemo(activeAccount.aiConfig),
         )
       } else {
         grade = await gradeTextSubjectiveAnswer(
@@ -611,13 +615,17 @@ export function QuizMe() {
               {quizSource && (
                 <span
                   className={`chip ${
-                    quizSource === 'deepseek'
-                      ? 'bg-success-soft text-success'
-                      : 'bg-warning-soft text-warning'
+                    quizSource === 'demo'
+                      ? 'bg-warning-soft text-warning'
+                      : 'bg-success-soft text-success'
                   }`}
                 >
                   <Sparkles size={12} />
-                  {quizSource === 'deepseek' ? 'DeepSeek 实时出题' : '演示题库模式'}
+                  {quizSource === 'deepseek'
+                    ? 'DeepSeek 实时出题'
+                    : quizSource === 'public'
+                      ? '公共免费真 AI 出题'
+                      : '演示题库模式'}
                 </span>
               )}
               {quizSource === 'demo' && (
@@ -845,7 +853,11 @@ export function QuizMe() {
                         }`}
                       >
                         <Sparkles size={12} />
-                        {grade.isDemo ? '视觉演示模式 Mock' : 'Qwen-VL 实时批改'}
+                        {grade.isDemo
+                          ? '视觉演示模式 Mock'
+                          : grade.isPublic
+                            ? 'Qwen-VL 实时批改（公共体验）'
+                            : 'Qwen-VL 实时批改'}
                       </span>
                       <span
                         className={`chip ${
@@ -934,6 +946,19 @@ export function QuizMe() {
                       <p className="text-xs leading-relaxed text-text-subtle">
                         当前为视觉演示模式 Mock，待配置通义千问 Qwen-VL API Key 后零改动切换实时逐行批改。
                       </p>
+                    )}
+
+                    {grade.fallbackReason && (
+                      <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                        <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                        <div>
+                          <div className="font-medium">实时批改未成功，已回退本地演示批改</div>
+                          <div className="mt-0.5 text-xs opacity-90">{grade.fallbackReason}</div>
+                          <div className="mt-0.5 text-xs opacity-90">
+                            请到“设置与模型配置”确认已填 Key、未勾选强制演示模式，并测试连通性。
+                          </div>
+                        </div>
+                      </div>
                     )}
 
                     <div className="flex flex-wrap gap-2">

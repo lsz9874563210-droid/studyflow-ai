@@ -5,8 +5,9 @@
  */
 import type { EnglishDirection, SubjectId } from '@/types/study'
 
-/** 把用户上传的图片等比缩放并压缩为 DataURL */
-export function compressImageFile(file: File, maxEdge = 1280, quality = 0.82): Promise<string> {  return new Promise((resolve, reject) => {
+/** 把用户上传的图片等比缩放并压缩为 DataURL（默认最长边 1024px，控制识图 Token 成本） */
+export function compressImageFile(file: File, maxEdge = 1024, quality = 0.82): Promise<string> {
+  return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
       reject(new Error('请上传图片文件（JPG / PNG / WebP）。'))
       return
@@ -65,6 +66,49 @@ export function compressDataUrlThumbnail(
           resolve(dataUrl)
           return
         }
+        const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
+        const width = Math.max(1, Math.round(img.width * scale))
+        const height = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve('')
+          return
+        }
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, width, height)
+        ctx.drawImage(img, 0, 0, width, height)
+        resolve(canvas.toDataURL('image/jpeg', quality))
+      } catch {
+        resolve('')
+      }
+    }
+    img.onerror = () => resolve('')
+    img.src = dataUrl
+  })
+}
+
+/**
+ * 送给视觉模型前的标准预处理：
+ * - 铺纯白底（画板导出 PNG 透明背景在部分服务商侧会发灰，白底可提升对比度）；
+ * - 等比缩放到最长边不超过 1024px，并转 JPEG 压掉冗余体积，降低识图耗时与 Token 成本；
+ * - 任何失败都返回空字符串，由调用方给出中文提示，绝不把坏图发给模型。
+ */
+export function prepareVisionDataUrl(
+  dataUrl: string,
+  maxEdge = 1024,
+  quality = 0.86,
+): Promise<string> {
+  return new Promise((resolve) => {
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+      resolve('')
+      return
+    }
+    const img = new Image()
+    img.onload = () => {
+      try {
         const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
         const width = Math.max(1, Math.round(img.width * scale))
         const height = Math.max(1, Math.round(img.height * scale))

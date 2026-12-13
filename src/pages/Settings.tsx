@@ -30,6 +30,14 @@ import {
 import { MathText } from '@/components/Math'
 import { encryptApiKey, decryptApiKey } from '@/lib/crypto'
 import { isModelConfigured } from '@/data/defaults'
+import {
+  getDemoPasscode,
+  refreshPublicQuota,
+  setDemoPasscode,
+  useAiRunSource,
+  usePublicQuota,
+  type AiRunMode,
+} from '@/lib/publicQuota'
 import { getSupabaseRuntimeConfig, saveSupabaseRuntimeConfig } from '@/lib/supabase'
 import { usePwaInstall } from '@/lib/pwa'
 import { formatSyncLabel } from '@/services/cloudSync'
@@ -95,15 +103,24 @@ function SettingsPanel() {
   const [qwKey, setQwKey] = useState(decryptApiKey(ai.qwenVision.encryptedApiKey))
   const [qwEnabled, setQwEnabled] = useState(ai.qwenVision.enabled)
   const [qwDemo, setQwDemo] = useState(ai.qwenVisionDemoMode || !isModelConfigured(ai.qwenVision))
+  const [qwDemoTouched, setQwDemoTouched] = useState(false)
   const [showQwKey, setShowQwKey] = useState(false)
   const [qwTest, setQwTest] = useState<TestState>(IDLE)
   const [qwSaved, setQwSaved] = useState(false)
+  const [qwNotice, setQwNotice] = useState<string | null>(null)
   const [mockOutput, setMockOutput] = useState<string | null>(null)
 
   // 账号资料
   const [nickname, setNickname] = useState(activeAccount.nickname)
   const [grade, setGrade] = useState<GradeLevel>(activeAccount.grade)
   const [profileSaved, setProfileSaved] = useState(false)
+
+  // AI 运行来源与路演通行码
+  const aiSource = useAiRunSource(ai)
+  const quota = usePublicQuota()
+  const [passcode, setPasscode] = useState(getDemoPasscode())
+  const [passcodeOpen, setPasscodeOpen] = useState(false)
+  const [passcodeNotice, setPasscodeNotice] = useState<string | null>(null)
 
   // 云端账号（Supabase）
   const initialCloudCfg = getSupabaseRuntimeConfig()
@@ -154,7 +171,9 @@ function SettingsPanel() {
 
   function saveQwen() {
     const hasKey = qwKey.trim() !== ''
-    const demo = qwDemo || !hasKey
+    // 填入 Key 后保存时自动关闭“强制视觉演示模式”，避免填完 Key 仍停留在 Mock；
+    // 若用户本次手动勾选过该开关，则尊重手动选择。
+    const demo = hasKey ? (qwDemoTouched ? qwDemo : false) : true
     const cfg: ModelConfig = {
       ...ai.qwenVision,
       baseUrl: qwBase.trim(),
@@ -165,6 +184,13 @@ function SettingsPanel() {
     updateActiveAIConfig(nextAIConfig(ai.deepseek, cfg, demo))
     setQwDemo(demo)
     setQwSaved(true)
+    setQwNotice(
+      hasKey && !demo
+        ? '已保存：已自动关闭视觉演示模式，错题识图与手写批改将真实调用 Qwen-VL。'
+        : hasKey
+          ? '已保存：当前仍强制使用视觉演示模式，如需真实识图请取消勾选后再次保存。'
+          : '已保存：尚未填写 Qwen-VL API Key，继续使用视觉演示模式。',
+    )
     setTimeout(() => setQwSaved(false), 2000)
   }
 
@@ -201,6 +227,23 @@ function SettingsPanel() {
 
   function runMockDemo() {
     setMockOutput(mockVisionAnalysis('', '演示：批改一道手写高数错题'))
+  }
+
+  function modeText(mode: AiRunMode, remaining: number): string {
+    if (mode === 'personal') return '个人 API 实时（不限次）'
+    if (mode === 'public') return `公共免费真 AI（今日余 ${remaining} 次）`
+    return '本地演示模式'
+  }
+
+  function savePasscode() {
+    setDemoPasscode(passcode)
+    setPasscodeNotice(
+      passcode.trim()
+        ? '通行码已保存到本机，后续公共体验请求会携带校验。'
+        : '已清空通行码，将按普通访客额度计数。',
+    )
+    void refreshPublicQuota()
+    setTimeout(() => setPasscodeNotice(null), 4000)
   }
 
   function saveProfile() {
@@ -299,6 +342,44 @@ function SettingsPanel() {
           ? `已同步 · ${formatSyncLabel(lastSyncedAt)}`
           : '仅本地模式'
 
+  // 视觉通道状态提示：个人 Key 强制演示 / 公共体验兜底 / 纯本地演示 三种情形
+  const hasPersonalQwen = isModelConfigured(ai.qwenVision) && qwKey.trim() !== ''
+  const visionPublicReady = quota.channels.qwen && quota.quota.qwen.remaining > 0
+  const visionBanner = qwDemo
+    ? hasPersonalQwen
+      ? {
+          tone: 'warning' as const,
+          icon: 'sparkles' as const,
+          title: '已开启“强制视觉演示模式（Mock Demo）”',
+          desc: '你已填写 Qwen-VL Key，但勾选了强制演示开关：错题识图与手写批改会走本地高保真模拟，不消耗个人额度。取消勾选并保存后立即恢复真实识图。',
+        }
+      : visionPublicReady
+        ? {
+            tone: 'info' as const,
+            icon: 'sparkles' as const,
+            title: '未填个人 Key，将使用公共免费真 AI 识图',
+            desc: `公共体验通道当前可用，今日剩余识图 ${quota.quota.qwen.remaining} 次；额度用完后会自动降级为本地演示，也可在此填入个人 Qwen-VL Key 无限畅用。`,
+          }
+        : {
+            tone: 'warning' as const,
+            icon: 'sparkles' as const,
+            title: '当前为“视觉演示模式（Mock Demo）”',
+            desc: '尚未填写 Qwen-VL API Key，且公共识图体验额度不可用，错题识别与手写批改将走含标准 LaTeX 错因分析与知识点扣分联动的本地模拟。',
+          }
+    : {
+        tone: 'success' as const,
+        icon: 'check' as const,
+        title: 'Qwen-VL 已配置，实时识图已就绪',
+        desc: '当前已配置个人 API Key 且未启用演示模式，将调用真实视觉模型进行识图。',
+      }
+
+  const bannerClass =
+    visionBanner.tone === 'success'
+      ? 'bg-success-soft text-success'
+      : visionBanner.tone === 'info'
+        ? 'bg-info-soft text-info'
+        : 'bg-warning-soft text-warning'
+
   return (
     <div className="space-y-6">
       {/* 账号资料 */}
@@ -343,6 +424,101 @@ function SettingsPanel() {
               <span className="inline-flex items-center gap-1 text-sm text-success">
                 <Check size={14} /> 已保存
               </span>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* AI 运行来源（三层调用架构） */}
+      <section className="card space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-text">AI 运行来源</h3>
+            <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
+              三层优先级：个人 API Key（不限次）→ 公共免费真 AI 体验（每日限额）→ 本地演示模式。
+              公共通道的密钥只保存在服务端环境变量中，前端无法读取，也绝不写入代码。
+            </p>
+          </div>
+          <span
+            className={`chip ${
+              aiSource.mode === 'personal'
+                ? 'bg-success-soft text-success'
+                : aiSource.mode === 'public'
+                  ? 'bg-info-soft text-info'
+                  : 'bg-surface-2 text-text-muted'
+            }`}
+          >
+            {aiSource.mode === 'personal' ? <Zap size={12} /> : <Sparkles size={12} />}
+            {aiSource.label}
+          </span>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="rounded-md bg-surface-2 px-3 py-2 text-xs text-text-muted">
+            <span className="font-medium text-text">文本推理</span>
+            <div className="mt-0.5">{modeText(aiSource.textMode, quota.quota.deepseek.remaining)}</div>
+          </div>
+          <div className="rounded-md bg-surface-2 px-3 py-2 text-xs text-text-muted">
+            <span className="font-medium text-text">视觉识图</span>
+            <div className="mt-0.5">{modeText(aiSource.visionMode, quota.quota.qwen.remaining)}</div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-secondary text-xs"
+            onClick={() => void refreshPublicQuota()}
+            disabled={quota.status === 'checking'}
+          >
+            {quota.status === 'checking' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <RefreshCw size={14} />
+            )}
+            刷新公共体验额度
+          </button>
+          <button
+            type="button"
+            className="btn-secondary text-xs"
+            onClick={() => setPasscodeOpen((open) => !open)}
+          >
+            {passcodeOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            路演 / 评委通行码
+          </button>
+          <span className="text-xs text-text-subtle">
+            {quota.status === 'available'
+              ? `今日普通访客额度：文本 ${quota.quota.deepseek.limit} 次 / 识图 ${quota.quota.qwen.limit} 次`
+              : quota.status === 'checking'
+                ? '正在检测公共体验通道…'
+                : '未接入公共体验通道，当前按个人 Key 或本地演示运行'}
+          </span>
+        </div>
+
+        {passcodeOpen && (
+          <div className="rounded-md border border-border bg-surface-2/60 p-3">
+            <label className="label">通行码（本地保存，随公共体验请求发送给服务端校验）</label>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                className="input min-w-0 flex-1 font-mono text-xs"
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="留空表示按普通访客额度计数"
+                autoComplete="off"
+              />
+              <button type="button" className="btn-primary text-xs" onClick={savePasscode}>
+                <Save size={14} /> 保存通行码
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+              与服务端环境变量 DEMO_PASSCODE 一致时，公共免费真 AI 不限次调用且不占用普通访客额度，
+              适合线下路演与评委复核；通行码只保存在本机浏览器，不会上传云端。
+            </p>
+            {passcodeNotice && (
+              <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-success">
+                <Check size={13} /> {passcodeNotice}
+              </p>
             )}
           </div>
         )}
@@ -399,7 +575,13 @@ function SettingsPanel() {
         </div>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button type="button" className="btn-secondary" onClick={handleTestDeepSeek} disabled={dsTest.status === 'loading' || !dsKey}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={handleTestDeepSeek}
+            disabled={dsTest.status === 'loading'}
+            title="已填个人 Key 时测个人通道，否则自动测公共免费体验通道"
+          >
             {dsTest.status === 'loading' ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
             一键测试连通性
           </button>
@@ -443,17 +625,11 @@ function SettingsPanel() {
         </div>
 
         {/* 视觉演示模式提示 */}
-        <div className={`mt-4 flex items-start gap-2 rounded-md px-3 py-2.5 text-sm ${qwDemo ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'}`}>
-          {qwDemo ? <Sparkles size={16} /> : <Check size={16} />}
+        <div className={`mt-4 flex items-start gap-2 rounded-md px-3 py-2.5 text-sm ${bannerClass}`}>
+          {visionBanner.icon === 'check' ? <Check size={16} /> : <Sparkles size={16} />}
           <div>
-            <div className="font-medium">
-              {qwDemo ? '当前为“视觉演示模式（Mock Demo）”' : 'Qwen-VL 已配置，实时识图已就绪'}
-            </div>
-            <div className="mt-0.5 text-xs opacity-90">
-              {qwDemo
-                ? '未填写 Qwen-VL API Key（或已手动开启演示模式），错题/手写批改将走高质量本地模拟，含标准 LaTeX 错因分析与知识点扣分联动。待充值并配置通义千问 Key 后，自动切换为实时识图，无需改动代码。'
-                : '当前已配置 API Key 且未启用演示模式，将调用真实视觉模型进行识图。'}
-            </div>
+            <div className="font-medium">{visionBanner.title}</div>
+            <div className="mt-0.5 text-xs leading-relaxed opacity-90">{visionBanner.desc}</div>
           </div>
         </div>
 
@@ -494,21 +670,28 @@ function SettingsPanel() {
             id="qw-demo"
             type="checkbox"
             checked={qwDemo}
-            onChange={(e) => setQwDemo(e.target.checked)}
+            onChange={(e) => {
+              setQwDemo(e.target.checked)
+              setQwDemoTouched(true)
+            }}
             className="h-4 w-4 accent-accent"
           />
           <label htmlFor="qw-demo" className="text-sm text-text">
             强制使用视觉演示模式（不消耗 Qwen-VL 额度）
           </label>
         </div>
+        <p className="mt-1.5 text-xs leading-relaxed text-text-muted">
+          填写 Qwen-VL API Key 并点击“保存配置”时会自动关闭该开关，直接进入真实识图；如需临时省额度，可再次手动勾选并保存。
+          未填写个人 Key 时，识别请求会优先消耗公共免费体验额度，额度用尽后自动降级为演示模式。
+        </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button
             type="button"
             className="btn-secondary"
             onClick={handleTestQwen}
-            disabled={qwTest.status === 'loading' || !qwKey}
-            title={!qwKey ? '未填写 Key，无法实测' : '测试 Qwen-VL 连通性'}
+            disabled={qwTest.status === 'loading'}
+            title="已填个人 Key 时测个人通道，否则自动测公共免费体验通道"
           >
             {qwTest.status === 'loading' ? <Loader2 size={15} className="animate-spin" /> : <Zap size={15} />}
             测试 Qwen-VL 连通性
@@ -525,6 +708,13 @@ function SettingsPanel() {
             </span>
           )}
         </div>
+
+        {qwNotice && (
+          <div className="mt-3 flex items-start gap-2 rounded-md bg-info-soft px-3 py-2 text-sm text-info">
+            <Info size={16} className="mt-0.5 shrink-0" />
+            <span>{qwNotice}</span>
+          </div>
+        )}
 
         {qwTest.result && (
           <div className={`mt-3 flex items-start gap-2 rounded-md px-3 py-2 text-sm ${qwTest.status === 'ok' ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'}`}>
@@ -924,8 +1114,9 @@ function SettingsPanel() {
         <div className="flex items-start gap-2">
           <Info size={16} className="mt-0.5 text-text-muted" />
           <div className="text-sm leading-relaxed text-text-muted">
-            <p>所有 API Key 仅在本机浏览器内以轻量加密方式保存（IndexedDB / LocalStorage），不会上传到任何后端，也不会硬编码进源码或提交到 Git。</p>
+            <p>所有 API Key 仅在本机浏览器内以轻量加密方式保存（IndexedDB / LocalStorage），不会上传到任何后端，也不会硬编码进源码或提交到 Git；云端同步与离线导出会自动剥离双模型 Key。</p>
             <p className="mt-1">若测试失败，请依次排查：Base URL 是否含 <span className="font-mono">/v1</span>、是否存在浏览器跨域（CORS）限制、Key 是否有效及账户余额是否充足。</p>
+            <p className="mt-1">浏览器 / PWA 直连若被服务商 CORS 拦截，Windows 桌面客户端会自动改走主进程安全请求通道（仅放行 DeepSeek 与阿里云百炼官方域名），无需关闭任何浏览器安全策略。</p>
           </div>
         </div>
       </section>

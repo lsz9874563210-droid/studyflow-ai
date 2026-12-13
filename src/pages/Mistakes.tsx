@@ -15,7 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
-import { genId, isModelConfigured } from '@/data/defaults'
+import { genId } from '@/data/defaults'
+import { isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
 import { getDemoLectureText } from '@/data/module4Demo'
 import { compressImageFile, createDemoMistakeImage } from '@/lib/imageUtils'
 import { getMediaImage } from '@/lib/mediaDb'
@@ -90,9 +91,9 @@ export function Mistakes() {
   const notes = getLectureNotes(subject, effDirection)
   const pendingCount = mistakes.filter((item) => item.reviewStatus !== 'mastered').length
 
-  const qwenReady = isModelConfigured(activeAccount.aiConfig.qwenVision)
-  const visionDemoMode = !qwenReady || activeAccount.aiConfig.qwenVisionDemoMode
-  const deepseekReady = isModelConfigured(activeAccount.aiConfig.deepseek)
+  const aiSource = useAiRunSource(activeAccount.aiConfig)
+  const visionDemoMode = aiSource.visionMode === 'demo'
+  const deepseekReady = aiSource.textMode !== 'demo'
 
   /* ---------------- Tab 1：错题 ---------------- */
   const mistakeFileRef = useRef<HTMLInputElement>(null)
@@ -105,6 +106,8 @@ export function Mistakes() {
     errorDiagnosis: string
     standardSolution: string
     isDemo: boolean
+    isPublic?: boolean
+    fallbackReason?: string
   } | null>(null)
   const [selectedKnowledgeIds, setSelectedKnowledgeIds] = useState<string[]>([])
   const [mistakeError, setMistakeError] = useState<string | null>(null)
@@ -202,7 +205,7 @@ export function Mistakes() {
           userNote: userNote.trim() || undefined,
         },
         activeAccount.aiConfig.qwenVision,
-        activeAccount.aiConfig.qwenVisionDemoMode,
+        isVisionForcedDemo(activeAccount.aiConfig),
       )
       setAnalysis(result)
       setSelectedKnowledgeIds(result.knowledgeIds)
@@ -358,7 +361,9 @@ export function Mistakes() {
       setLectureNotice(
         result.sourceType === 'deepseek'
           ? 'DeepSeek 已提炼完成，并保存到历史记录。'
-          : '已生成智能演示总结，并保存到历史记录。',
+          : result.sourceType === 'public'
+            ? '公共免费真 AI 已提炼完成（本次消耗 1 次免费体验额度），并保存到历史记录。'
+            : '已生成智能演示总结，并保存到历史记录。',
       )
     } catch (err) {
       setLectureError(err instanceof Error ? err.message : '总结失败，请稍后重试。')
@@ -593,7 +598,7 @@ export function Mistakes() {
             {visionDemoMode && (
               <p className="text-xs leading-relaxed text-text-subtle">
                 当前为视觉演示模式（Mock Demo），已完整演示错因分析与掌握度扣分联动；
-                待充值配置通义千问 Qwen-VL API Key 后零改动切换实时识图。
+                待配置通义千问 Qwen-VL API Key 或公共体验额度恢复后，自动切换实时识图。
               </p>
             )}
 
@@ -616,7 +621,11 @@ export function Mistakes() {
                   }`}
                 >
                   <Sparkles size={12} />
-                  {analysis.isDemo ? '视觉演示结果' : 'Qwen-VL 实时识别'}
+                  {analysis.isDemo
+                    ? '视觉演示结果'
+                    : analysis.isPublic
+                      ? 'Qwen-VL 实时识别（公共体验）'
+                      : 'Qwen-VL 实时识别'}
                 </span>
               </div>
 
@@ -624,6 +633,19 @@ export function Mistakes() {
                 <div className="mb-1 text-xs font-medium text-text-subtle">识别出的题干</div>
                 <MathText text={analysis.recognizedLatex} />
               </div>
+
+              {analysis.isDemo && analysis.fallbackReason && (
+                <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-medium">Qwen-VL 实时识图未成功，已回退视觉演示模式</div>
+                    <div className="mt-0.5 text-xs opacity-90">{analysis.fallbackReason}</div>
+                    <div className="mt-0.5 text-xs opacity-90">
+                      请到“设置与模型配置”确认已填 Key、未勾选强制演示模式，并点击测试连通性。
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="mb-1 text-xs font-medium text-text-subtle">错因诊断</div>
@@ -904,7 +926,11 @@ export function Mistakes() {
                 }`}
               >
                 <Sparkles size={12} />
-                {deepseekReady ? 'DeepSeek 实时提炼' : '智能演示总结'}
+                {aiSource.textMode === 'personal'
+                  ? 'DeepSeek 实时提炼'
+                  : aiSource.textMode === 'public'
+                    ? '公共免费真 AI 提炼'
+                    : '智能演示总结'}
               </span>
             </div>
 
@@ -930,14 +956,28 @@ export function Mistakes() {
                 </div>
                 <span
                   className={`chip ${
-                    summary.sourceType === 'deepseek'
-                      ? 'bg-success-soft text-success'
-                      : 'bg-warning-soft text-warning'
+                    summary.sourceType === 'demo'
+                      ? 'bg-warning-soft text-warning'
+                      : 'bg-success-soft text-success'
                   }`}
                 >
-                  {summary.sourceType === 'deepseek' ? 'DeepSeek 实时提炼' : '智能演示总结'}
+                  {summary.sourceType === 'deepseek'
+                    ? 'DeepSeek 实时提炼'
+                    : summary.sourceType === 'public'
+                      ? '公共免费真 AI 提炼'
+                      : '智能演示总结'}
                 </span>
               </div>
+
+              {summary.sourceType === 'demo' && summary.fallbackReason && (
+                <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                  <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                  <div>
+                    <div className="font-medium">AI 课堂提炼未成功，已回退本地演示总结</div>
+                    <div className="mt-0.5 text-xs opacity-90">{summary.fallbackReason}</div>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="mb-1.5 text-sm font-medium text-text">核心知识大纲</div>
@@ -1028,12 +1068,16 @@ export function Mistakes() {
                         </span>
                         <span
                           className={`chip ${
-                            note.sourceType === 'deepseek'
-                              ? 'bg-success-soft text-success'
-                              : 'bg-warning-soft text-warning'
+                            note.sourceType === 'demo' || !note.sourceType
+                              ? 'bg-warning-soft text-warning'
+                              : 'bg-success-soft text-success'
                           }`}
                         >
-                          {note.sourceType === 'deepseek' ? 'DeepSeek 实时提炼' : '智能演示总结'}
+                          {note.sourceType === 'deepseek'
+                            ? 'DeepSeek 实时提炼'
+                            : note.sourceType === 'public'
+                              ? '公共免费真 AI 提炼'
+                              : '智能演示总结'}
                         </span>
                       </div>
                       <div className="mt-1 text-xs text-text-subtle">

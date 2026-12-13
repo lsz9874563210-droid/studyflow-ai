@@ -154,3 +154,112 @@
 - 未做自动更新（`electron-updater`）与 macOS / Linux 打包。
 - 本机未配置真实 Supabase 项目与 Qwen-VL 充值，云端与实时识图仍以零配置降级 / 本地演示模式交付。
 - 屏幕抓取工具对 Electron 合成层取样异常，桌面端验收以 DevTools 协议 DOM 读取替代人工截图。
+
+---
+
+## 七、联调收尾：双 API 真实调用就绪（2026-12-13）
+
+> 目标：用户后续在界面自行填入 DeepSeek 与阿里云百炼 Qwen-VL 的 API Key 后，四类文本场景与两视觉场景均真实请求官方接口，且不出现静默 Mock、白屏或密钥外泄。
+
+### 7.1 安全红线核对
+
+| 核对项 | 结果 |
+| --- | --- |
+| 源码 / 配置 / Git 硬编码 Key | 全仓检索无 `sk-` 形式密钥；`.env*`、`release/`、`dist-electron/` 均被忽略且未跟踪 |
+| Key 本地存储 | 仅以轻量加密密文存于本机 LocalStorage（按账号隔离），页面不展示明文回显 |
+| Supabase 云端同步 | 上传前由 `buildSanitizedSnapshot` 白名单构造 `aiPreferences`，并由 `stripSecrets` 递归剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl` |
+| 离线 `.studyflow.json` | 复用同一脱敏快照；导入时 `mergeAiPreferencesKeepKeys` 强制保留本机密文 Key，档案中的空值不覆盖 |
+| Electron 请求通道 | 仅放行 `https` + DeepSeek / 阿里云百炼官方域名，限制 12MB 请求体与超时；`contextIsolation` / `sandbox` 保持开启，未关闭 `webSecurity` |
+
+### 7.2 DeepSeek 文本链路
+
+- 默认 Base URL `https://api.deepseek.com/v1`，默认模型 `deepseek-chat`（可改 `deepseek-reasoner`），与预设一致。
+- 四个文本场景（定向 5 题摸底、动态排课、课堂总结与公式卡、出题考考我）以及键盘主观题批改，只要“已填 Key + 已启用”，均真实调用 `chatDeepSeek`；未配置才走演示题库 / 本地排课 / 关键词评估。
+- 启用官方 JSON Output（`response_format: json_object`，`deepseek-reasoner` 自动跳过），并对返回内容做代码块剥离、尾随逗号修复、未转义 LaTeX 反斜杠逐字符修复，以及被 JSON 吞掉的 `\frac` 等控制符还原。
+- 真实调用失败时把原因放进 `fallbackReason` 回传页面，页面以红色提示“已回退”并给出设置页排查指引，不再静默降级。
+
+### 7.3 Qwen-VL 视觉链路
+
+- 默认 Base URL `https://dashscope.aliyuncs.com/compatible-mode/v1`，默认模型 `qwen-vl-plus`（可改 `qwen-vl-max`）。
+- 设置页填入 Key 并“保存配置”时自动取消“强制视觉演示模式”（手动勾选过则尊重手动选择），并提示当前是否已进入真实识图。
+- 取消演示后，错题试卷分析与手写画板逐行批改均真实调用 `callQwenVision`。
+- 送模型前统一预处理：纯白底合成、最长边压到 1024px、转 JPEG（质量 0.86）；画板导出宽度同样封顶 1024px，降低识图耗时与 Token 费用。
+
+### 7.4 跨域与双端连通性
+
+- 浏览器 / PWA：直接 `fetch`；若服务商限制 CORS，页面会给出中文提示，引导改用桌面客户端。
+- Electron：新增 `studyflow:ai-request` IPC 通道，由主进程发起 HTTPS 请求，天然无 CORS；渲染层通过 preload 的 `requestAI` 调用，渲染进程不获得 Node 能力。
+- 连通性测试按钮对两类失败分别提示：网络 / 跨域不可达、桌面通道失败、HTTP 401/403/404/429/5xx。
+
+### 7.5 自检
+
+- `npm run build`：TypeScript 与 Vite 构建零错误（本机无全局 Node，使用 `ELECTRON_RUN_AS_NODE=1` 调用仓库内 Electron 作为 Node 运行时，执行同一 `tsc -b` + `vite build`）。
+- `npm run lint`：`Found 0 warnings and 0 errors`。
+
+### 7.6 验收步骤（填入两把 Key 后约 5 分钟）
+
+1. 设置页填入 DeepSeek Key → 点“一键测试连通性”，出现“连接成功（耗时 ... ms）”。
+2. 学科页选高等数学，勾选已学进度（如到“不定积分”）→ 生成摸底题，来源徽标应显示“DeepSeek 实时出题”。
+3. 课表页生成课表，来源徽标显示“DeepSeek 实时定制”。
+4. 设置页填入 Qwen-VL Key → 保存（确认“已自动关闭视觉演示模式”）→ 点“测试 Qwen-VL 连通性”。
+5. 错题页上传试卷图并识别，结果徽标显示“Qwen-VL 实时识别”。
+6. 出题页做一道主观题，在画板手写后提交，结果徽标显示“Qwen-VL 实时批改”。
+
+---
+
+## 八、服务端安全代理与三层调用架构（2026-12-13）
+
+### 8.1 目标
+
+在保证 API Key 绝对不进代码的前提下，让在线网页版与桌面端的评委 / 他人不填 Key 也能免费体验限定次数的真实 AI（DeepSeek 文本 + 通义千问 Qwen-VL 视觉），超出限额后引导填写个人 Key 或自动降级为演示模式。
+
+### 8.2 三层优先级
+
+| 优先级 | 通道 | 触发条件 | 是否限流 | 界面展示 |
+| --- | --- | --- | --- | --- |
+| 1 | 个人 API Key（BYOK） | 设置页已填对应 Key 并启用 | 无限流，直连服务商 | `个人 API 实时模式` |
+| 2 | 公共免费真 AI | 未填个人 Key，且代理返回该通道已配置且额度 > 0 | 文本 8 次/日、识图 3 次/日 | `公共免费真 AI（今日余 X 次）` |
+| 3 | 本地演示模式 | 429 额度用尽 / 服务端未配置 / 纯离线 | — | `本地演示模式` |
+
+### 8.3 服务端代理（`api/ai-proxy.ts`）
+
+- 仅服务端读取 `process.env.DEEPSEEK_API_KEY`、`process.env.QWEN_API_KEY`、可选 `process.env.DEMO_PASSCODE`；响应中不含任何密钥内容或片段。
+- 请求体：`{ provider: 'deepseek' | 'qwen', messages, model, temperature, max_tokens, passcode }`。
+- 转发目标：DeepSeek `https://api.deepseek.com/v1/chat/completions`、阿里云百炼 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`。
+- 白名单与上限：模型仅 `deepseek-chat` / `deepseek-reasoner` / `qwen-vl-plus` / `qwen-vl-max`；文本 `max_tokens ≤ 2048`；视觉请求体 `≤ 2MB`；消息条数 ≤ 24、单条文本 ≤ 40000 字符；图片仅接受 base64 DataURL。
+- 限流：按「IP + 北京时间当日 + provider」计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天清理过期键。
+- 通行码：与环境变量 `DEMO_PASSCODE` 一致时放行，且不计入访客与全局额度，用于线下路演与评委复核。
+- 响应头：`X-AI-Remaining`、`X-AI-Limit`、`X-AI-Bypass`、`X-AI-Channel`（已通过 `Access-Control-Expose-Headers` 暴露给浏览器）；超限返回 HTTP 429 与中文 JSON 提示。
+- `GET /api/ai-proxy?action=status`：返回 `channels`（是否已配置）、`quota`（当前访客剩余 / 上限）、`passcodeUnlocked`，绝不返回 Key。
+- CORS：允许任意来源（代理本身不携带 Cookie 与密钥），并处理 `OPTIONS` 预检。
+
+### 8.4 前端调用层（`src/services/aiClient.ts` + `src/lib/publicQuota.ts`）
+
+- `resolveChannel(provider, config)` 统一判定通道；`sendTextModel` / `sendVisionModel` 按通道分发，返回 `source: 'deepseek' | 'public'`（视觉为 `'personal' | 'public'`）。
+- 公共通道请求自动附带本机通行码；响应头回传的剩余额度立即刷新顶栏徽章。
+- 无可用通道时：已开通但额度耗尽 → 中文温和提示「今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用」；服务端未配置或纯离线 → 静默使用本地演示，不打扰游客体验。
+- 图片仍统一白底合成 + 最长边 1024px 压缩后再送视觉模型，兼顾识图质量与公共额度消耗。
+
+### 8.5 配置与安全隔离
+
+- 新增 `vercel.json`：`rewrites` 用 `/((?!api/).*)` 排除云函数路由，保证 SPA 回退不拦截 `/api/*`；`api/ai-proxy.ts` 的 `maxDuration` 设为 60 秒。
+- 重写 `.env.example`：仅列变量名与用途注释，无任何真实值；`.gitignore` 已排除 `.env`、`.env.*`（保留 `.env.example`）。
+- 前端可见的 `VITE_PROXY_BASE_URL` 只用于桌面端复用已部署代理域名，本身不是密钥。
+- 云端同步快照与离线导出继续走白名单 + `stripSecrets`，公共体验密钥不在任何数据导出中。
+
+### 8.6 自检
+
+- `tsc -b`：零错误。
+- `oxlint`：`Found 0 warnings and 0 errors`（47 个文件）。
+- `vite build`：生产构建成功，无告警。
+
+### 8.7 评委体验验收（无需任何 Key）
+
+1. 打开线上地址 → 顶栏徽章显示「公共免费真 AI（今日余 8 次）」。
+2. 高等数学 → 勾选已学进度 → 生成摸底题，徽标显示「公共免费真 AI 实时出题」，徽章剩余次数 -1。
+3. 课表页生成课表 → 徽标显示「公共免费真 AI 定制」。
+4. 错题页上传试卷图 → 识别结果徽标显示「Qwen-VL 实时识别（公共体验）」，识图额度 -1。
+5. 出题页手写提交 → 批改徽标显示「Qwen-VL 实时批改（公共体验）」。
+6. 额度用尽后再操作 → 自动降级本地演示，并提示「今日免费体验额度已用完，可在设置页填入个人 API Key 无限畅用」。
+7. 在设置页「路演 / 评委通行码」填入与 `DEMO_PASSCODE` 一致的口令 → 徽章变为「公共免费真 AI（通行码已解锁）」，不再消耗额度。
+

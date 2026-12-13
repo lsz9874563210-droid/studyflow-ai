@@ -9,6 +9,17 @@
  */
 
 import { decryptApiKey } from '@/lib/crypto'
+import { prepareVisionDataUrl } from '@/lib/imageUtils'
+import {
+  QUOTA_EXHAUSTED_HINT,
+  applyQuotaFromResponse,
+  buildProxyUrl,
+  ensurePublicQuota,
+  getDemoPasscode,
+  getPublicQuotaSnapshot,
+  resolvePublicChannel,
+  type AiProvider,
+} from '@/lib/publicQuota'
 import { genId, isModelConfigured } from '@/data/defaults'
 import { generateDemoQuiz } from '@/data/diagnosticDemo'
 import { getDemoLectureSummary, getDemoMistakeAnalysis } from '@/data/module4Demo'
@@ -73,11 +84,204 @@ function hintFromStatus(status: number, bodyText: string): string {
   return `请求失败（HTTP ${status}）：${bodyText.slice(0, 120)}`
 }
 
-async function safeFetch(url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
+/** Electron 预加载脚本暴露的主进程安全请求通道（存在则优先使用，规避浏览器 CORS） */
+type DesktopAiBridge = NonNullable<Window['studyflowDesktop']>
+
+function getDesktopBridge(): DesktopAiBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const bridge = window.studyflowDesktop
+  return bridge && typeof bridge.requestAI === 'function' ? bridge : undefined
+}
+
+export interface RawModelResponse {
+  ok: boolean
+  status: number
+  body: string
+}
+
+/** 把网络层异常翻译成可直接展示的中文排查提示 */
+function translateNetworkError(err: unknown, timeoutMs: number, useDesktop: boolean): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  if (err instanceof Error && err.name === 'AbortError') {
+    return `请求超时（${Math.round(timeoutMs / 1000)} 秒）：请检查网络、代理，或稍后重试。`
+  }
+  if (
+    /failed to fetch|networkerror|network error|fetch failed|load failed|econnrefused|enotfound|etimedout|socket hang up/i.test(
+      raw,
+    )
+  ) {
+    return useDesktop
+      ? '桌面端安全请求通道连接失败：请检查本机网络、代理或防火墙设置后重试。'
+      : '网络或跨域（CORS）拦截：请检查网络与代理；若浏览器直连被服务商拦截，请改用 Windows 桌面客户端（自动走主进程安全请求通道），或检查 Base URL 是否可被外网访问。'
+  }
+  return raw || '未知网络错误，请稍后重试。'
+}
+
+/**
+ * 统一发送 OpenAI 兼容 POST 请求。
+ * - 浏览器 / PWA：直接 fetch；
+ * - Electron 桌面端：走 preload 暴露的 IPC 安全通道，由主进程发起请求，彻底避开 CORS。
+ * 本函数只负责传输，不抛 HTTP 业务错误，交由调用方按状态码给出中文提示。
+ */
+async function sendModelRequest(
+  url: string,
+  apiKey: string,
+  payload: unknown,
+  timeoutMs = 20000,
+): Promise<RawModelResponse> {
+  const body = JSON.stringify(payload)
+  const bridge = getDesktopBridge()
+  let desktopError = ''
+
+  if (bridge) {
+    try {
+      const res = await bridge.requestAI({ url, apiKey, body, timeoutMs })
+      // status 0 表示主进程网络层失败（并非 HTTP 状态）；其余情况直接按 HTTP 结果处理
+      if (res.ok || res.status > 0) {
+        return { ok: res.ok, status: res.status, body: res.body }
+      }
+      desktopError = res.body || '未知网络错误'
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('桌面端安全请求通道')) throw err
+      desktopError = translateNetworkError(err, timeoutMs, true)
+    }
+    // 主进程网络层失败时再尝试一次浏览器直连（兼容必须走系统代理的网络环境）
+  }
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body,
+      signal: controller.signal,
+    })
+    return { ok: res.ok, status: res.status, body: await res.text() }
+  } catch (err) {
+    const message = translateNetworkError(err, timeoutMs, false)
+    throw new Error(desktopError ? `${message}（桌面端安全通道亦失败：${desktopError}）` : message)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 解析 OpenAI 兼容响应体中的正文，结构异常时给出明确中文提示 */
+function readChoiceContent(bodyText: string, scene: string): string {
+  let data: unknown
+  try {
+    data = JSON.parse(bodyText)
+  } catch {
+    throw new Error(`${scene}：服务商返回的内容不是合法 JSON，可能被网络代理改写，请稍后重试。`)
+  }
+  const content = (data as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]
+    ?.message?.content
+  if (typeof content !== 'string' || content.trim() === '') {
+    throw new Error(`${scene}：模型未返回有效文本内容，请稍后重试。`)
+  }
+  return content
+}
+
+/* ===================== 三层调用通道：个人 Key → 公共免费真 AI → 本地演示 ===================== */
+
+/** 公共体验通道允许的模型白名单（服务端 api/ai-proxy.ts 会再次校验） */
+const PUBLIC_MODELS: Record<AiProvider, string[]> = {
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  qwen: ['qwen-vl-plus', 'qwen-vl-max'],
+}
+
+const PUBLIC_DEFAULT_MODEL: Record<AiProvider, string> = {
+  deepseek: 'deepseek-chat',
+  qwen: 'qwen-vl-plus',
+}
+
+/** 个人 Key 若填写了白名单之外的模型，公共通道自动回落到标准模型 */
+function pickPublicModel(provider: AiProvider, model: string): string {
+  const trimmed = model.trim()
+  return PUBLIC_MODELS[provider].includes(trimmed) ? trimmed : PUBLIC_DEFAULT_MODEL[provider]
+}
+
+export type ChannelKind = 'personal' | 'public' | 'none'
+
+export interface ChannelResolution {
+  kind: ChannelKind
+  /** 无可用通道时的中文说明（仅额度耗尽等需要提示用户的场景给出） */
+  reason?: string
+}
+
+/**
+ * 解析某通道当前可用的调用方式。
+ * - personal：已填写个人 Key，直连服务商；
+ * - public：未填 Key，但服务端公共体验通道可用；
+ * - none：两者皆不可用 → 本地演示模式。
+ */
+async function resolveChannel(provider: AiProvider, config: ModelConfig): Promise<ChannelResolution> {
+  if (isModelConfigured(config) && decryptApiKey(config.encryptedApiKey)) {
+    return { kind: 'personal' }
+  }
+  await ensurePublicQuota()
+  const snapshot = getPublicQuotaSnapshot()
+  if (resolvePublicChannel(provider).available) return { kind: 'public' }
+  // 服务端已开通公共体验，但今日额度耗尽 → 需要温和提示用户填入个人 Key
+  const exhausted = snapshot.channels[provider] && snapshot.quota[provider].remaining <= 0
+  return {
+    kind: 'none',
+    reason: exhausted
+      ? provider === 'qwen'
+        ? `今日免费识图体验额度已用完（每日 ${snapshot.quota[provider].limit} 次），可在设置页填入个人 Qwen-VL API Key 无限畅用。`
+        : QUOTA_EXHAUSTED_HINT
+      : undefined,
+  }
+}
+
+interface ProxyCallResult {
+  ok: boolean
+  status: number
+  body: string
+}
+
+/** 从公共代理的错误 JSON 中提取中文提示 */
+function readProxyErrorMessage(res: ProxyCallResult): string {
+  try {
+    const data = JSON.parse(res.body) as { error?: { message?: unknown } }
+    const message = data?.error?.message
+    if (typeof message === 'string' && message.trim()) return message
+  } catch {
+    /* 非 JSON 响应，走通用提示 */
+  }
+  if (res.status === 429) return QUOTA_EXHAUSTED_HINT
+  if (res.status === 503) {
+    return '服务端尚未配置公共体验密钥，已自动降级为本地演示模式，可在设置页填入个人 API Key。'
+  }
+  return hintFromStatus(res.status, res.body)
+}
+
+/**
+ * 通过服务端代理使用公共免费体验额度。
+ * 代理地址：同源 /api/ai-proxy，或 VITE_PROXY_BASE_URL 指向的已部署 Vercel 域名（供桌面端复用）。
+ */
+async function requestPublicProxy(
+  provider: AiProvider,
+  payload: Record<string, unknown>,
+  timeoutMs = 45000,
+): Promise<ProxyCallResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(buildProxyUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ ...payload, provider, passcode: getDemoPasscode() }),
+      signal: controller.signal,
+    })
+    // 无论成功或 429，响应头都带回最新剩余额度，用于实时刷新界面徽章
+    applyQuotaFromResponse(provider, res)
+    return { ok: res.ok, status: res.status, body: await res.text() }
+  } catch (err) {
+    throw new Error(translateNetworkError(err, timeoutMs, false))
   } finally {
     clearTimeout(timer)
   }
@@ -90,45 +294,78 @@ export interface ChatMessage {
   content: string
 }
 
-/** 通用文本聊天（DeepSeek 及任意 OpenAI 兼容文本模型） */
+export interface TextModelResult {
+  text: string
+  /** deepseek = 个人 Key 直连；public = 公共免费体验通道 */
+  source: 'deepseek' | 'public'
+}
+
+/**
+ * 统一文本请求入口（三层优先级）。
+ * - 个人 Key 存在 → 直连服务商；
+ * - 否则走公共体验通道（服务端代理，消耗每日免费额度）；
+ * - 都不可用时抛错，由各业务生成器降级为本地演示并回传原因。
+ */
+async function sendTextModel(
+  config: ModelConfig,
+  messages: ChatMessage[],
+  options: { temperature?: number; maxTokens?: number; json?: boolean } = {},
+): Promise<TextModelResult> {
+  const payload: Record<string, unknown> = {
+    model: config.model,
+    messages,
+    temperature: options.temperature ?? 0.7,
+    max_tokens: options.maxTokens ?? 2048,
+  }
+  // DeepSeek 官方 JSON Output 仅 deepseek-chat 系列支持；deepseek-reasoner 需跳过，否则报错
+  if (options.json && /^deepseek/i.test(config.model) && !/reasoner/i.test(config.model)) {
+    payload.response_format = { type: 'json_object' }
+  }
+
+  const channel = await resolveChannel('deepseek', config)
+  if (channel.kind === 'personal') {
+    const apiKey = decryptApiKey(config.encryptedApiKey)
+    const res = await sendModelRequest(joinUrl(config.baseUrl, '/chat/completions'), apiKey, payload)
+    if (!res.ok) throw new Error(hintFromStatus(res.status, res.body))
+    return { text: readChoiceContent(res.body, 'DeepSeek 文本模型'), source: 'deepseek' }
+  }
+
+  if (channel.kind === 'public') {
+    const res = await requestPublicProxy('deepseek', {
+      ...payload,
+      model: pickPublicModel('deepseek', config.model),
+    })
+    if (!res.ok) throw new Error(readProxyErrorMessage(res))
+    return { text: readChoiceContent(res.body, '公共体验通道 DeepSeek'), source: 'public' }
+  }
+
+  throw new Error(channel.reason ?? '未检测到可用的 AI 调用通道，已使用本地演示模式。')
+}
+
+/** 通用文本聊天（DeepSeek 及任意 OpenAI 兼容文本模型），返回纯文本 */
 export async function chatDeepSeek(
   config: ModelConfig,
   messages: ChatMessage[],
-  options: { temperature?: number; maxTokens?: number } = {},
+  options: { temperature?: number; maxTokens?: number; json?: boolean } = {},
 ): Promise<string> {
-  const apiKey = decryptApiKey(config.encryptedApiKey)
-  if (!apiKey) {
-    throw new Error('尚未配置 DeepSeek API Key，请先到“设置与模型配置”填写。')
-  }
-  const url = joinUrl(config.baseUrl, '/chat/completions')
-  const res = await safeFetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages,
-      temperature: options.temperature ?? 0.7,
-      max_tokens: options.maxTokens ?? 2048,
-    }),
-  })
-  const text = await res.text()
-  if (!res.ok) throw new Error(hintFromStatus(res.status, text))
-  const data = JSON.parse(text)
-  return data?.choices?.[0]?.message?.content ?? ''
+  const result = await sendTextModel(config, messages, options)
+  return result.text
 }
 
-/** 一键测试 DeepSeek 连通性 */
+/** 一键测试文本通道连通性（填了个人 Key 测个人通道，否则测公共体验通道） */
 export async function testDeepSeek(config: ModelConfig): Promise<ConnectivityResult> {
-  const apiKey = decryptApiKey(config.encryptedApiKey)
-  if (!apiKey) {
-    return { ok: false, latencyMs: 0, message: '未填写 API Key。' }
+  const channel = await resolveChannel('deepseek', config)
+  if (channel.kind === 'none') {
+    return {
+      ok: false,
+      latencyMs: 0,
+      message: channel.reason ?? '未填写 DeepSeek API Key，且公共体验通道不可用，当前为本地演示模式。',
+    }
   }
+  const via = channel.kind === 'personal' ? '个人 Key' : '公共免费体验通道'
   const start = performance.now()
   try {
-    const reply = await chatDeepSeek(
+    const result = await sendTextModel(
       config,
       [{ role: 'user', content: '请只回复两个字：收到。' }],
       { temperature: 0, maxTokens: 16 },
@@ -137,8 +374,8 @@ export async function testDeepSeek(config: ModelConfig): Promise<ConnectivityRes
     return {
       ok: true,
       latencyMs: latency,
-      message: `连接成功（耗时 ${latency} ms），模型 ${config.model} 可正常响应。`,
-      reply: reply.slice(0, 60),
+      message: `连接成功（耗时 ${latency} ms，${via}），模型可正常响应。`,
+      reply: result.text.slice(0, 60),
     }
   } catch (err) {
     const latency = Math.round(performance.now() - start)
@@ -158,53 +395,83 @@ export interface VisionContent {
   image_url?: { url: string; detail?: 'low' | 'high' | 'auto' }
 }
 
-/** 调用视觉模型识别 / 批改图片 */
-export async function callQwenVision(
+export interface VisionModelResult {
+  text: string
+  /** personal = 个人 Qwen-VL Key 直连；public = 公共免费体验通道 */
+  source: 'personal' | 'public'
+}
+
+/**
+ * 视觉请求统一入口（三层优先级，与文本通道一致）。
+ * 上传前统一做白底高对比合成 + 宽度不超过 1024px 的适度压缩，提升识图速度并节省 Token。
+ */
+async function sendVisionModel(
   config: ModelConfig,
   imageDataUrl: string,
   prompt: string,
-): Promise<string> {
-  const apiKey = decryptApiKey(config.encryptedApiKey)
-  if (!apiKey) {
-    throw new Error('尚未配置 Qwen-VL API Key。')
+): Promise<VisionModelResult> {
+  const channel = await resolveChannel('qwen', config)
+  if (channel.kind === 'none') {
+    throw new Error(channel.reason ?? '未配置 Qwen-VL API Key，且公共视觉体验通道不可用。')
   }
-  const url = joinUrl(config.baseUrl, '/chat/completions')
+  const imageForModel = await prepareVisionDataUrl(imageDataUrl)
+  if (!imageForModel) {
+    throw new Error('图片预处理失败：请重新上传图片，或在画板上重新书写后再试。')
+  }
   const content: VisionContent[] = [
     { type: 'text', text: prompt },
-    { type: 'image_url', image_url: { url: imageDataUrl, detail: 'auto' } },
+    { type: 'image_url', image_url: { url: imageForModel, detail: 'auto' } },
   ]
-  const res = await safeFetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
+
+  if (channel.kind === 'personal') {
+    const apiKey = decryptApiKey(config.encryptedApiKey)
+    const res = await sendModelRequest(
+      joinUrl(config.baseUrl, '/chat/completions'),
+      apiKey,
+      {
+        model: config.model,
+        messages: [{ role: 'user', content }],
+        max_tokens: 2048,
+      },
+      45000,
+    )
+    if (!res.ok) throw new Error(hintFromStatus(res.status, res.body))
+    return { text: readChoiceContent(res.body, 'Qwen-VL 视觉模型'), source: 'personal' }
+  }
+
+  const res = await requestPublicProxy(
+    'qwen',
+    {
+      model: pickPublicModel('qwen', config.model),
       messages: [{ role: 'user', content }],
       max_tokens: 2048,
-    }),
-  }, 40000)
-  const text = await res.text()
-  if (!res.ok) throw new Error(hintFromStatus(res.status, text))
-  const data = JSON.parse(text)
-  return data?.choices?.[0]?.message?.content ?? ''
+      temperature: 0.2,
+    },
+    60000,
+  )
+  if (!res.ok) throw new Error(readProxyErrorMessage(res))
+  return { text: readChoiceContent(res.body, '公共体验通道 Qwen-VL'), source: 'public' }
 }
 
-/** 一键测试 Qwen-VL 连通性（用一条最小文本消息探测） */
+/** 一键测试 Qwen-VL 连通性（填了个人 Key 测个人通道，否则测公共体验通道） */
 export async function testQwenVision(config: ModelConfig): Promise<ConnectivityResult> {
-  const apiKey = decryptApiKey(config.encryptedApiKey)
-  if (!apiKey) {
-    return { ok: false, latencyMs: 0, message: '未填写 Qwen-VL API Key，当前处于视觉演示模式。' }
+  const channel = await resolveChannel('qwen', config)
+  if (channel.kind === 'none') {
+    return {
+      ok: false,
+      latencyMs: 0,
+      message: channel.reason ?? '未填写 Qwen-VL API Key，且公共视觉体验通道不可用，当前为视觉演示模式。',
+    }
   }
+  const via = channel.kind === 'personal' ? '个人 Key' : '公共免费体验通道'
   const start = performance.now()
   try {
-    const reply = await callQwenVisionTextOnly(config, '请只回复两个字：收到。')
+    const reply = await probeVisionChat(config, '请只回复两个字：收到。')
     const latency = Math.round(performance.now() - start)
     return {
       ok: true,
       latencyMs: latency,
-      message: `连接成功（耗时 ${latency} ms），视觉模型 ${config.model} 可正常响应。`,
+      message: `连接成功（耗时 ${latency} ms，${via}），视觉模型可正常响应。`,
       reply: reply.slice(0, 60),
     }
   } catch (err) {
@@ -214,26 +481,30 @@ export async function testQwenVision(config: ModelConfig): Promise<ConnectivityR
   }
 }
 
-/** 仅文本探测（Qwen-VL 兼容纯文本 chat） */
-async function callQwenVisionTextOnly(config: ModelConfig, text: string): Promise<string> {
-  const apiKey = decryptApiKey(config.encryptedApiKey)
-  const url = joinUrl(config.baseUrl, '/chat/completions')
-  const res = await safeFetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
+/** 仅文本探测（Qwen-VL 兼容纯文本 chat），自动按三层优先级选择通道 */
+async function probeVisionChat(config: ModelConfig, text: string): Promise<string> {
+  const channel = await resolveChannel('qwen', config)
+  if (channel.kind === 'personal') {
+    const apiKey = decryptApiKey(config.encryptedApiKey)
+    const res = await sendModelRequest(joinUrl(config.baseUrl, '/chat/completions'), apiKey, {
       model: config.model,
       messages: [{ role: 'user', content: text }],
       max_tokens: 32,
-    }),
-  })
-  const bodyText = await res.text()
-  if (!res.ok) throw new Error(hintFromStatus(res.status, bodyText))
-  const data = JSON.parse(bodyText)
-  return data?.choices?.[0]?.message?.content ?? ''
+    })
+    if (!res.ok) throw new Error(hintFromStatus(res.status, res.body))
+    return readChoiceContent(res.body, 'Qwen-VL 视觉模型')
+  }
+  if (channel.kind === 'public') {
+    const res = await requestPublicProxy('qwen', {
+      model: pickPublicModel('qwen', config.model),
+      messages: [{ role: 'user', content: text }],
+      max_tokens: 32,
+      temperature: 0,
+    })
+    if (!res.ok) throw new Error(readProxyErrorMessage(res))
+    return readChoiceContent(res.body, '公共体验通道 Qwen-VL')
+  }
+  throw new Error(channel.reason ?? '未检测到可用的视觉模型通道。')
 }
 
 /* ===================== 视觉演示模式（Mock Demo） ===================== */
@@ -241,7 +512,7 @@ async function callQwenVisionTextOnly(config: ModelConfig, text: string): Promis
 /**
  * 高保真本地模拟视觉批改：未充值 / 未配置 Qwen-VL Key 时启用。
  * 产出含标准 LaTeX 错因分析与知识点扣分提示的结构化结果，
- * 待充值配置 Key 后零代码改动即可切换到 callQwenVision 实时识图。
+ * 待充值配置 Key 后零代码改动即可切换到 sendVisionModel 实时识图。
  */
 export function mockVisionAnalysis(imageDataUrl: string, prompt: string): string {
   // 图片是否存在（用于演示区分）
@@ -275,8 +546,10 @@ export function mockVisionAnalysis(imageDataUrl: string, prompt: string): string
 
 export interface GeneratedQuiz {
   questions: DiagnosticQuestion[]
-  /** 题目来源：DeepSeek 实时出题 / 本地示范题库 */
-  source: 'deepseek' | 'demo'
+  /** 题目来源：个人 DeepSeek Key / 公共免费体验通道 / 本地示范题库 */
+  source: 'deepseek' | 'public' | 'demo'
+  /** 真实调用失败时的中文原因（用于页面明确提示，而非静默降级） */
+  fallbackReason?: string
 }
 
 interface RawQuestion {
@@ -290,7 +563,7 @@ interface RawQuestion {
 
 /** 从模型返回文本中提取 JSON（兼容 Markdown 代码块包裹、外层数组或对象） */
 function extractJSON(text: string): unknown {
-  let s = text.trim()
+  let s = text.trim().replace(/^\uFEFF/, '')
   const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(s)
   if (fenceMatch) s = fenceMatch[1].trim()
   const first = s.search(/[{[]/)
@@ -298,7 +571,89 @@ function extractJSON(text: string): unknown {
   s = s.slice(first)
   const last = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'))
   if (last !== -1) s = s.slice(0, last + 1)
-  return JSON.parse(s)
+
+  try {
+    return JSON.parse(s)
+  } catch {
+    // 首次解析失败再做容错修复：尾随逗号、未转义的 LaTeX 反斜杠
+    return JSON.parse(repairJsonText(s))
+  }
+}
+
+/**
+ * 修复模型常见的 JSON 小瑕疵。
+ * 逐字符扫描字符串区域，把 LaTeX 命令中未转义的反斜杠（如 \int、\frac）
+ * 补成合法转义，避免整段 JSON 解析失败。
+ */
+function repairJsonText(input: string): string {
+  const withoutTrailingComma = input.replace(/,\s*([}\]])/g, '$1')
+  let out = ''
+  let inString = false
+  for (let i = 0; i < withoutTrailingComma.length; i++) {
+    const ch = withoutTrailingComma[i]
+    if (!inString) {
+      if (ch === '"') inString = true
+      out += ch
+      continue
+    }
+    if (ch === '"') {
+      inString = false
+      out += ch
+      continue
+    }
+    if (ch !== '\\') {
+      out += ch
+      continue
+    }
+    const next = withoutTrailingComma[i + 1] ?? ''
+    if (next === 'u') {
+      const hex = withoutTrailingComma.slice(i + 2, i + 6)
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        out += `\\u${hex}`
+        i += 5
+        continue
+      }
+      out += '\\\\'
+      continue
+    }
+    if (next === '"' || next === '\\' || next === '/' || next === 'b' || next === 'f' || next === 'n' || next === 'r' || next === 't') {
+      out += `\\${next}`
+      i += 1
+      continue
+    }
+    out += '\\\\'
+  }
+  return out
+}
+
+/** 解析模型返回的 JSON，失败时抛出带场景说明的中文错误 */
+function parseModelJSON(text: string, scene: string): unknown {
+  try {
+    return extractJSON(text)
+  } catch {
+    throw new Error(
+      `${scene}：模型返回的内容不是合法 JSON（常见于公式反斜杠未正确转义或输出被截断），请重试一次。`,
+    )
+  }
+}
+
+/**
+ * 还原 LaTeX 字段中被 JSON 解析吞掉的转义字符。
+ * 模型若把 \frac 写成 \frac（单反斜杠），JSON 会解析成换页符 + rac，
+ * 这里把不可见控制符还原为字面 LaTeX 命令，避免公式渲染成乱码。
+ */
+function restoreLatex(value: string, restoreNewline = false): string {
+  let out = ''
+  for (const ch of value) {
+    const code = ch.charCodeAt(0)
+    if (code === 8) out += '\\b'
+    else if (code === 12) out += '\\f'
+    else if (code === 9) out += '\\t'
+    else if (code === 13) out += '\\r'
+    else if (code === 10 && restoreNewline) out += '\\n'
+    else out += ch
+  }
+  return out
 }
 
 function asString(v: unknown): string {
@@ -307,11 +662,11 @@ function asString(v: unknown): string {
 
 /** 将模型返回的原始题目规范化为 DiagnosticQuestion，并校验知识点不超纲 */
 function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): DiagnosticQuestion | null {
-  const stem = asString(raw.stem).trim()
+  const stem = restoreLatex(asString(raw.stem).trim())
   if (!stem) return null
   const optionsRaw = raw.options
   const options = Array.isArray(optionsRaw)
-    ? optionsRaw.map((o) => asString(o)).filter((o) => o.length > 0)
+    ? optionsRaw.map((o) => restoreLatex(asString(o)).trim()).filter((o) => o.length > 0)
     : []
   if (options.length < 2) return null
 
@@ -336,7 +691,7 @@ function normalizeRawQuestion(raw: RawQuestion, params: DiagnosticQuizParams): D
     learned[0]
   if (!k) return null
 
-  const explanation = asString(raw.explanation).trim()
+  const explanation = restoreLatex(asString(raw.explanation).trim())
   return {
     id: genId('dq'),
     type: 'choice',
@@ -377,21 +732,23 @@ function buildPrompt(params: DiagnosticQuizParams): string {
 
 /**
  * 生成 5 道定向摸底题。
- * - DeepSeek 已配置且启用 → 调用真实模型；解析失败或请求报错 → 自动降级本地示范题库；
- * - 未配置 / 未启用 / 游客无 Key → 直接使用本地示范题库。
+ * 调用优先级：个人 DeepSeek Key → 公共免费体验通道 → 本地示范题库。
  */
 export async function generateDiagnosticQuiz(
   params: DiagnosticQuizParams,
   deepseek: ModelConfig,
 ): Promise<GeneratedQuiz> {
-  if (isModelConfigured(deepseek)) {
+  let fallbackReason: string | undefined
+  const channel = await resolveChannel('deepseek', deepseek)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await chatDeepSeek(
+      const { text, source } = await sendTextModel(
         deepseek,
         [{ role: 'user', content: buildPrompt(params) }],
-        { temperature: 0.6, maxTokens: 2048 },
+        { temperature: 0.6, maxTokens: 2048, json: true },
       )
-      const parsed = extractJSON(raw)
+      const parsed = parseModelJSON(text, 'DeepSeek 摸底出题')
       const rawArr: unknown = Array.isArray(parsed)
         ? parsed
         : (parsed as { questions?: unknown })?.questions
@@ -404,16 +761,17 @@ export async function generateDiagnosticQuiz(
         if (questions.length >= 5) break
       }
       if (questions.length < 5) throw new Error(`有效题目不足 5 道（仅解析出 ${questions.length} 道）`)
-      return { questions: questions.slice(0, 5), source: 'deepseek' }
+      return { questions: questions.slice(0, 5), source }
     } catch (err) {
-      // 真实调用失败 → 降级示范题库，保证闭环可用，不向上抛出
+      // 真实调用失败 → 降级示范题库，保证闭环可用，同时把原因回传给页面明确提示
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[generateDiagnosticQuiz] DeepSeek 出题失败，降级为本地示范题库：', err)
     }
   }
 
   const learnedOrders = params.learnedChapters.map((c) => c.order)
   const questions = generateDemoQuiz(params.subjectId, params.direction, learnedOrders, 5)
-  return { questions, source: 'demo' }
+  return { questions, source: 'demo', fallbackReason }
 }
 
 /* ===================== 动态排课（DeepSeek 实时 + 本地智能引擎兜底） ===================== */
@@ -532,42 +890,57 @@ function normalizeStudyTasks(rawTasks: unknown, params: StudyPlanParams): StudyT
   return tasks
 }
 
-/** 生成动态课表；真实模型未配置、请求失败或结构不合规时自动使用本地智能引擎。 */
+export interface GeneratedStudyPlan {
+  plan: StudyPlan
+  /** 已配置 DeepSeek 但真实调用失败时的中文原因（用于页面明确提示） */
+  fallbackReason?: string
+}
+
+/** 生成动态课表；个人 Key → 公共体验通道 → 本地智能排课引擎依次回退。 */
 export async function generateStudyPlan(
   params: StudyPlanParams,
   deepseek: ModelConfig,
   accountId: string,
-): Promise<StudyPlan> {
-  if (isModelConfigured(deepseek)) {
+): Promise<GeneratedStudyPlan> {
+  let fallbackReason: string | undefined
+  const channel = await resolveChannel('deepseek', deepseek)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await chatDeepSeek(
+      const { text, source } = await sendTextModel(
         deepseek,
         [{ role: 'user', content: buildStudyPlanPrompt(params) }],
-        { temperature: 0.4, maxTokens: 8192 },
+        { temperature: 0.4, maxTokens: 8192, json: true },
       )
-      const parsed = extractJSON(raw) as { strategyNote?: unknown; tasks?: unknown }
+      const parsed = parseModelJSON(text, 'DeepSeek 动态排课') as {
+        strategyNote?: unknown
+        tasks?: unknown
+      }
       const strategyNote = asString(parsed.strategyNote).trim()
       if (!strategyNote) throw new Error('返回 JSON 缺少 strategyNote')
       const tasks = normalizeStudyTasks(parsed.tasks, params)
       return {
-        id: genId('plan'),
-        accountId,
-        subjectId: params.subjectId,
-        direction: params.direction,
-        totalDays: params.totalDays,
-        dailyMinutes: params.dailyMinutes,
-        goal: params.goal,
-        tasks,
-        source: 'deepseek',
-        strategyNote,
-        currentChapterTitle: params.currentChapterTitle,
-        createdAt: new Date().toISOString(),
+        plan: {
+          id: genId('plan'),
+          accountId,
+          subjectId: params.subjectId,
+          direction: params.direction,
+          totalDays: params.totalDays,
+          dailyMinutes: params.dailyMinutes,
+          goal: params.goal,
+          tasks,
+          source,
+          strategyNote,
+          currentChapterTitle: params.currentChapterTitle,
+          createdAt: new Date().toISOString(),
+        },
       }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[generateStudyPlan] DeepSeek 排课失败，降级为本地智能排课：', err)
     }
   }
-  return buildLocalStudyPlan(params, accountId)
+  return { plan: buildLocalStudyPlan(params, accountId), fallbackReason }
 }
 
 /* ===================== 模块 4：错题试卷视觉分析（Qwen-VL 实时 + 演示兜底） ===================== */
@@ -598,6 +971,10 @@ export interface MistakeAnalysisResult {
   knowledgeIds: string[]
   /** true 表示来自本地视觉演示模式 */
   isDemo: boolean
+  /** true 表示本次识图走的是公共免费体验通道（而非个人 Key） */
+  isPublic?: boolean
+  /** 真实调用失败时的中文原因 */
+  fallbackReason?: string
 }
 
 function buildMistakePrompt(params: MistakeAnalysisParams): string {
@@ -626,26 +1003,34 @@ function buildMistakePrompt(params: MistakeAnalysisParams): string {
 
 /**
  * 错题试卷视觉分析。
- * - Qwen-VL 已配置且未强制演示 → 实时识图；
- * - 未配置 Key、开启视觉演示模式或请求 / 解析失败 → 按学科定制的高保真本地 Mock。
+ * 调用优先级：个人 Qwen-VL Key → 公共免费体验通道 → 按学科定制的高保真本地 Mock。
  */
 export async function analyzeMistakeImage(
   params: MistakeAnalysisParams,
   qwenConfig: ModelConfig,
   forceDemo = false,
 ): Promise<MistakeAnalysisResult> {
-  if (!forceDemo && isModelConfigured(qwenConfig)) {
+  let fallbackReason: string | undefined
+  const channel: ChannelResolution = forceDemo
+    ? { kind: 'none' }
+    : await resolveChannel('qwen', qwenConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await callQwenVision(qwenConfig, params.imageDataUrl, buildMistakePrompt(params))
-      const parsed = extractJSON(raw) as {
+      const { text, source } = await sendVisionModel(
+        qwenConfig,
+        params.imageDataUrl,
+        buildMistakePrompt(params),
+      )
+      const parsed = parseModelJSON(text, 'Qwen-VL 错题识图') as {
         recognizedLatex?: unknown
         errorDiagnosis?: unknown
         standardSolution?: unknown
         knowledgeIds?: unknown
       }
-      const recognizedLatex = asString(parsed.recognizedLatex).trim()
-      const errorDiagnosis = asString(parsed.errorDiagnosis).trim()
-      const standardSolution = asString(parsed.standardSolution).trim()
+      const recognizedLatex = restoreLatex(asString(parsed.recognizedLatex).trim())
+      const errorDiagnosis = restoreLatex(asString(parsed.errorDiagnosis).trim())
+      const standardSolution = restoreLatex(asString(parsed.standardSolution).trim())
       const validIds = new Set(params.knowledgeOptions.map((item) => item.id))
       const knowledgeIds = Array.isArray(parsed.knowledgeIds)
         ? parsed.knowledgeIds
@@ -661,8 +1046,10 @@ export async function analyzeMistakeImage(
         standardSolution,
         knowledgeIds: Array.from(new Set(knowledgeIds)).slice(0, 3),
         isDemo: false,
+        isPublic: source === 'public',
       }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[analyzeMistakeImage] Qwen-VL 识别失败，降级为视觉演示模式：', err)
     }
   }
@@ -676,6 +1063,7 @@ export async function analyzeMistakeImage(
     standardSolution: demo.standardSolution,
     knowledgeIds: matchedIds.length > 0 ? matchedIds : params.knowledgeOptions.slice(0, 2).map((item) => item.id),
     isDemo: true,
+    fallbackReason,
   }
 }
 
@@ -708,7 +1096,9 @@ export interface LectureSummaryResult {
   outline: string[]
   formulaItems: FormulaItem[]
   highFreqPoints: string[]
-  sourceType: 'deepseek' | 'demo'
+  sourceType: 'deepseek' | 'public' | 'demo'
+  /** 真实调用失败时的中文原因 */
+  fallbackReason?: string
 }
 
 function buildLecturePrompt(params: LectureSummaryParams): string {
@@ -742,8 +1132,7 @@ function normalizeFormulaItems(raw: unknown): FormulaItem[] {
   for (const value of raw) {
     const item = value as { name?: unknown; latex?: unknown; note?: unknown }
     const name = asString(item.name).trim()
-    const latex = asString(item.latex)
-      .trim()
+    const latex = restoreLatex(asString(item.latex).trim(), true)
       .replace(/^\${1,2}/, '')
       .replace(/\${1,2}$/, '')
       .trim()
@@ -751,7 +1140,7 @@ function normalizeFormulaItems(raw: unknown): FormulaItem[] {
     items.push({
       name,
       latex,
-      note: asString(item.note).trim() || '结合课堂例题理解该公式的适用条件。',
+      note: restoreLatex(asString(item.note).trim()) || '结合课堂例题理解该公式的适用条件。',
     })
     if (items.length >= 8) break
   }
@@ -768,21 +1157,23 @@ function normalizeStringList(raw: unknown, limit: number): string[] {
 
 /**
  * 课堂内容与公式总结。
- * - DeepSeek 已配置且启用 → 实时提炼；
- * - 未配置、请求失败或返回结构不合规 → 按学科定制的本地总结演示。
+ * 调用优先级：个人 DeepSeek Key → 公共免费体验通道 → 按学科定制的本地总结演示。
  */
 export async function summarizeLectureText(
   params: LectureSummaryParams,
   deepseekConfig: ModelConfig,
 ): Promise<LectureSummaryResult> {
-  if (isModelConfigured(deepseekConfig)) {
+  let fallbackReason: string | undefined
+  const channel = await resolveChannel('deepseek', deepseekConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await chatDeepSeek(
+      const { text, source } = await sendTextModel(
         deepseekConfig,
         [{ role: 'user', content: buildLecturePrompt(params) }],
-        { temperature: 0.4, maxTokens: 4096 },
+        { temperature: 0.4, maxTokens: 4096, json: true },
       )
-      const parsed = extractJSON(raw) as {
+      const parsed = parseModelJSON(text, 'DeepSeek 课堂总结') as {
         title?: unknown
         chapterId?: unknown
         outline?: unknown
@@ -806,9 +1197,10 @@ export async function summarizeLectureText(
         outline,
         formulaItems,
         highFreqPoints,
-        sourceType: 'deepseek',
+        sourceType: source,
       }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[summarizeLectureText] DeepSeek 总结失败，降级为本地演示结果：', err)
     }
   }
@@ -821,6 +1213,7 @@ export async function summarizeLectureText(
     formulaItems: demo.formulaItems,
     highFreqPoints: demo.highFreqPoints,
     sourceType: 'demo',
+    fallbackReason,
   }
 }
 
@@ -841,8 +1234,10 @@ export interface AdaptiveQuizParams {
 
 export interface AdaptiveQuizResult {
   questions: QuizQuestion[]
-  /** 题目来源：DeepSeek 实时出题 / 演示题库 */
-  source: 'deepseek' | 'demo'
+  /** 题目来源：个人 DeepSeek Key / 公共免费体验通道 / 演示题库 */
+  source: 'deepseek' | 'public' | 'demo'
+  /** 真实调用失败时的中文原因 */
+  fallbackReason?: string
 }
 
 const QUIZ_DIFFICULTY_TEXT: Record<QuizDifficulty, string> = {
@@ -911,7 +1306,7 @@ function normalizeAdaptiveQuestion(
   params: AdaptiveQuizParams,
 ): QuizQuestion | null {
   const type = raw.type === 'subjective' ? 'subjective' : raw.type === 'choice' ? 'choice' : null
-  const stem = asString(raw.stem).trim()
+  const stem = restoreLatex(asString(raw.stem).trim())
   if (!type || !stem) return null
 
   const difficulty: QuizDifficulty =
@@ -926,11 +1321,11 @@ function normalizeAdaptiveQuestion(
     (modelKName ? params.targets.find((item) => item.name === modelKName) : undefined)
   if (!target) return null
 
-  const explanation = asString(raw.explanation).trim()
+  const explanation = restoreLatex(asString(raw.explanation).trim())
 
   if (type === 'choice') {
     const options = Array.isArray(raw.options)
-      ? raw.options.map((item) => asString(item)).filter((item) => item.length > 0)
+      ? raw.options.map((item) => restoreLatex(asString(item)).trim()).filter((item) => item.length > 0)
       : []
     if (options.length < 2) return null
     let answerIdx = -1
@@ -958,9 +1353,9 @@ function normalizeAdaptiveQuestion(
     }
   }
 
-  const referenceAnswer = asString(raw.referenceAnswer).trim() || explanation
+  const referenceAnswer = restoreLatex(asString(raw.referenceAnswer).trim()) || explanation
   if (!referenceAnswer) return null
-  const hint = asString(raw.hint).trim()
+  const hint = restoreLatex(asString(raw.hint).trim())
   return {
     id: genId('quiz'),
     type: 'subjective',
@@ -977,7 +1372,7 @@ function normalizeAdaptiveQuestion(
 }
 
 /**
- * 自适应出题：DeepSeek 已配置且启用时实时生成，否则走演示题库。
+ * 自适应出题：个人 DeepSeek Key → 公共免费体验通道 → 演示题库。
  * 解析失败、题量不足或知识点超纲时平滑降级，不向上抛错。
  */
 export async function generateAdaptiveQuiz(
@@ -985,14 +1380,20 @@ export async function generateAdaptiveQuiz(
   deepseekConfig: ModelConfig,
 ): Promise<AdaptiveQuizResult> {
   const quota = quotaOfPreset(params.typePreset)
-  if (isModelConfigured(deepseekConfig) && params.targets.length > 0) {
+  let fallbackReason: string | undefined
+  const channel: ChannelResolution =
+    params.targets.length > 0
+      ? await resolveChannel('deepseek', deepseekConfig)
+      : { kind: 'none' }
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await chatDeepSeek(
+      const { text, source } = await sendTextModel(
         deepseekConfig,
         [{ role: 'user', content: buildAdaptiveQuizPrompt(params) }],
-        { temperature: 0.7, maxTokens: 4096 },
+        { temperature: 0.7, maxTokens: 4096, json: true },
       )
-      const parsed = extractJSON(raw)
+      const parsed = parseModelJSON(text, 'DeepSeek 自适应出题')
       const arrRaw = Array.isArray(parsed)
         ? parsed
         : (parsed as { questions?: unknown })?.questions
@@ -1013,8 +1414,9 @@ export async function generateAdaptiveQuiz(
         ...questions.filter((item) => item.type === 'choice').slice(0, quota.choice),
         ...questions.filter((item) => item.type === 'subjective').slice(0, quota.subjective),
       ]
-      return { questions: ordered, source: 'deepseek' }
+      return { questions: ordered, source }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[generateAdaptiveQuiz] DeepSeek 出题失败，降级为演示题库：', err)
     }
   }
@@ -1026,7 +1428,7 @@ export async function generateAdaptiveQuiz(
     typePreset: params.typePreset,
     targets: params.targets,
   })
-  return { questions, source: 'demo' }
+  return { questions, source: 'demo', fallbackReason }
 }
 
 /* ===================== 模块 5：手写 / 文本逐行批改 ===================== */
@@ -1068,14 +1470,14 @@ function normalizeGradeResult(raw: unknown): HandwritingGradeResult {
   const recognizedSteps: HandwritingStepFeedback[] = []
   for (const value of stepsRaw) {
     const item = value as { step?: unknown; status?: unknown; comment?: unknown }
-    const step = asString(item.step).trim()
-    const comment = asString(item.comment).trim()
+    const step = restoreLatex(asString(item.step).trim())
+    const comment = restoreLatex(asString(item.comment).trim())
     if (!step || !comment) continue
     recognizedSteps.push({ step, status: normalizeStepStatus(item.status), comment })
     if (recognizedSteps.length >= 12) break
   }
-  const errorSummary = asString(obj.errorSummary).trim()
-  const standardSolution = asString(obj.standardSolution).trim()
+  const errorSummary = restoreLatex(asString(obj.errorSummary).trim())
+  const standardSolution = restoreLatex(asString(obj.standardSolution).trim())
   if (
     !Number.isFinite(score) ||
     recognizedSteps.length === 0 ||
@@ -1114,27 +1516,36 @@ function buildHandwritingGradePrompt(params: HandwritingGradeParams): string {
 
 /**
  * 手写稿逐行批改。
- * - Qwen-VL 已配置且未强制演示 → 实时识图逐行批改；
- * - 未配置 Key、开启视觉演示或请求失败 → 与题目强匹配的高保真 Mock。
+ * 调用优先级：个人 Qwen-VL Key → 公共免费体验通道 → 与题目强匹配的高保真 Mock。
  */
 export async function gradeHandwritingAnswer(
   params: HandwritingGradeParams,
   qwenConfig: ModelConfig,
   forceDemo = false,
 ): Promise<HandwritingGradeResult> {
-  if (!forceDemo && isModelConfigured(qwenConfig)) {
+  let fallbackReason: string | undefined
+  const channel: ChannelResolution = forceDemo
+    ? { kind: 'none' }
+    : await resolveChannel('qwen', qwenConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
     try {
-      const raw = await callQwenVision(
+      const { text, source } = await sendVisionModel(
         qwenConfig,
         params.imageDataUrl,
         buildHandwritingGradePrompt(params),
       )
-      return normalizeGradeResult(extractJSON(raw))
+      const graded = normalizeGradeResult(parseModelJSON(text, 'Qwen-VL 手写批改'))
+      return { ...graded, isPublic: source === 'public', fallbackReason }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[gradeHandwritingAnswer] Qwen-VL 批改失败，降级为视觉演示模式：', err)
     }
   }
-  return getDemoHandwritingGrade(params.question, params.subjectId, params.direction)
+  return {
+    ...getDemoHandwritingGrade(params.question, params.subjectId, params.direction),
+    fallbackReason,
+  }
 }
 
 /** 简单字符二元组覆盖率，用于无 Key 时的本地文本作答评估 */
@@ -1168,10 +1579,13 @@ export async function gradeTextSubjectiveAnswer(
 ): Promise<HandwritingGradeResult> {
   const answer = params.answer.trim()
   if (answer.length === 0) throw new Error('请先输入你的作答内容。')
+  let fallbackReason: string | undefined
+  const channel = await resolveChannel('deepseek', deepseekConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
 
-  if (isModelConfigured(deepseekConfig)) {
+  if (channel.kind !== 'none') {
     try {
-      const raw = await chatDeepSeek(
+      const { text, source } = await sendTextModel(
         deepseekConfig,
         [
           {
@@ -1190,10 +1604,12 @@ export async function gradeTextSubjectiveAnswer(
             ].join('\n'),
           },
         ],
-        { temperature: 0.2, maxTokens: 2048 },
+        { temperature: 0.2, maxTokens: 2048, json: true },
       )
-      return normalizeGradeResult(extractJSON(raw))
+      const graded = normalizeGradeResult(parseModelJSON(text, 'DeepSeek 文本批改'))
+      return { ...graded, isPublic: source === 'public', fallbackReason }
     } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
       console.warn('[gradeTextSubjectiveAnswer] DeepSeek 批改失败，降级为本地演示批改：', err)
     }
   }
@@ -1223,5 +1639,6 @@ export async function gradeTextSubjectiveAnswer(
       : '作答与标准答案要点差距较大，建议先看解析再独立重写一遍关键步骤。',
     standardSolution: params.question.explanation || params.question.referenceAnswer,
     isDemo: true,
+    fallbackReason,
   }
 }

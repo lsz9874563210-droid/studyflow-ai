@@ -73,6 +73,7 @@ export function DailyPlan() {
   const [filter, setFilter] = useState<PlanFilter>('all')
   const [loading, setLoading] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [planFallbackReason, setPlanFallbackReason] = useState<string | null>(null)
   const [generationError, setGenerationError] = useState<string | null>(null)
 
   const effDirection = subject === 'english' ? direction : undefined
@@ -99,6 +100,7 @@ export function DailyPlan() {
     setLoading(true)
     setGenerationError(null)
     setNotice(null)
+    setPlanFallbackReason(null)
     const params: StudyPlanParams = {
       grade: displayGrade,
       gradeLabel: GRADE_LABELS[displayGrade],
@@ -116,11 +118,22 @@ export function DailyPlan() {
       allChapters: chapters,
     }
     try {
-      const nextPlan = await generateStudyPlan(params, activeAccount.aiConfig.deepseek, activeAccount.id)
+      const { plan: nextPlan, fallbackReason } = await generateStudyPlan(
+        params,
+        activeAccount.aiConfig.deepseek,
+        activeAccount.id,
+      )
       saveStudyPlan(nextPlan)
       setFormOpen(false)
       setFilter('all')
-      setNotice(nextPlan.source === 'deepseek' ? 'DeepSeek 专属课表已生成。' : '智能动态课表已生成，每天任务时长已按你的投入自动分配。')
+      setPlanFallbackReason(fallbackReason ?? null)
+      setNotice(
+        nextPlan.source === 'deepseek'
+          ? 'DeepSeek 专属课表已生成。'
+          : nextPlan.source === 'public'
+            ? '公共免费真 AI 已生成专属课表（本次消耗 1 次免费体验额度）。'
+            : '智能动态课表已生成，每天任务时长已按你的投入自动分配。',
+      )
     } catch (error) {
       setGenerationError(error instanceof Error ? error.message : '课表生成失败，请重试。')
     } finally {
@@ -242,12 +255,30 @@ export function DailyPlan() {
         </div>
       )}
 
+      {plan && plan.source === 'demo' && planFallbackReason && (
+        <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+          <div>
+            <div className="font-medium">AI 排课未成功，已回退本地智能排课</div>
+            <div className="mt-0.5 text-xs opacity-90">{planFallbackReason}</div>
+            <div className="mt-0.5 text-xs opacity-90">
+              请到“设置与模型配置”测试连通性，确认 Base URL、API Key 与账户余额后重新生成；也可直接使用下方本地智能课表。
+            </div>
+          </div>
+        </div>
+      )}
+
       {plan && (
         <section className="card">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <span className={`chip ${plan.source === 'deepseek' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>
-                <Sparkles size={12} /> {plan.source === 'deepseek' ? 'DeepSeek 实时定制' : '智能演示排课'}
+              <span className={`chip ${plan.source === 'demo' ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'}`}>
+                <Sparkles size={12} />{' '}
+                {plan.source === 'deepseek'
+                  ? 'DeepSeek 实时定制'
+                  : plan.source === 'public'
+                    ? '公共免费真 AI 定制'
+                    : '智能演示排课'}
               </span>
               <span className="text-xs text-text-subtle">
                 生成于 {new Date(plan.createdAt).toLocaleDateString('zh-CN')}

@@ -6,11 +6,42 @@ import {
   CloudOff,
   Loader2,
   Sparkles,
+  Zap,
 } from 'lucide-react'
 import { useApp } from '@/store/appContext'
 import { formatSyncLabel } from '@/services/cloudSync'
+import { useAiRunSource } from '@/lib/publicQuota'
 import { ALL_NAV } from './navConfig'
 import { AccountSwitcher } from './AccountSwitcher'
+
+/** 顶栏 AI 运行来源徽章：个人 API / 公共免费真 AI（今日余 X 次）/ 本地演示 */
+function AiSourceBadge() {
+  const navigate = useNavigate()
+  const { activeAccount } = useApp()
+  const source = useAiRunSource(activeAccount.aiConfig)
+
+  const style =
+    source.mode === 'personal'
+      ? 'bg-success-soft text-success'
+      : source.mode === 'public'
+        ? 'bg-info-soft text-info'
+        : 'bg-surface-2 text-text-muted'
+
+  return (
+    <button
+      type="button"
+      onClick={() => navigate('/settings')}
+      title={`${source.label}：${source.detail}（点击前往设置）`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-80 ${style}`}
+    >
+      {source.mode === 'personal' ? <Zap size={13} /> : <Sparkles size={13} />}
+      <span className="hidden whitespace-nowrap md:inline">{source.label}</span>
+      <span className="whitespace-nowrap md:hidden">
+        {source.mode === 'personal' ? '个人' : source.mode === 'public' ? `余 ${source.remaining} 次` : '演示'}
+      </span>
+    </button>
+  )
+}
 
 /** 顶栏云端同步状态胶囊：可点击直达设置页云同步卡片 */
 function CloudSyncBadge() {
@@ -87,6 +118,7 @@ export function TopBar() {
         )}
       </div>
       <div className="flex items-center gap-2">
+        <AiSourceBadge />
         <CloudSyncBadge />
         <AccountSwitcher />
       </div>

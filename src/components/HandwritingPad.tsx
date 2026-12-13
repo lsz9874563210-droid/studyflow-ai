@@ -380,7 +380,8 @@ export const HandwritingPad = forwardRef<HandwritingPadHandle, HandwritingPadPro
     const exportPngDataUrl = useCallback((): string => {
       const width = sizeRef.current.width || 800
       const canvasHeight = sizeRef.current.height || height
-      const scale = 2
+      // 导出宽度封顶 1024px：既保证手写笔迹清晰，又控制视觉模型识图的 Token 成本
+      const scale = Math.min(2, 1024 / width)
       const inkLayer = document.createElement('canvas')
       inkLayer.width = Math.round(width * scale)
       inkLayer.height = Math.round(canvasHeight * scale)

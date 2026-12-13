@@ -91,7 +91,8 @@ export function SubjectDiagnostic() {
   )
 
   const [quiz, setQuiz] = useState<DiagnosticQuestion[] | null>(null)
-  const [quizSource, setQuizSource] = useState<'deepseek' | 'demo' | null>(null)
+  const [quizSource, setQuizSource] = useState<'deepseek' | 'public' | 'demo' | null>(null)
+  const [quizFallbackReason, setQuizFallbackReason] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [result, setResult] = useState<DiagnosticResult | null>(null)
@@ -148,6 +149,7 @@ export function SubjectDiagnostic() {
     if (!currentChapter) return
     setLoading(true)
     setLoadError(null)
+    setQuizFallbackReason(null)
     setShowReport(false)
     setResult(null)
     setQuiz(null)
@@ -178,9 +180,13 @@ export function SubjectDiagnostic() {
     }
 
     try {
-      const { questions, source } = await generateDiagnosticQuiz(params, activeAccount.aiConfig.deepseek)
+      const { questions, source, fallbackReason } = await generateDiagnosticQuiz(
+        params,
+        activeAccount.aiConfig.deepseek,
+      )
       setQuiz(questions)
       setQuizSource(source)
+      setQuizFallbackReason(fallbackReason ?? null)
       setStep(4)
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '出题失败，请重试。')
@@ -596,19 +602,36 @@ export function SubjectDiagnostic() {
           {/* 来源标注 */}
           <div
             className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${
-              quizSource === 'deepseek' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'
+              quizSource === 'demo' ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
             }`}
           >
             {quizSource === 'deepseek' ? (
               <>
                 <Sparkles size={15} /> DeepSeek 实时出题
               </>
+            ) : quizSource === 'public' ? (
+              <>
+                <Sparkles size={15} /> 公共免费真 AI 实时出题（本次消耗 1 次免费体验额度）
+              </>
             ) : (
               <>
-                <Sparkles size={15} /> 演示题库模式（配置 DeepSeek API Key 可解锁实时动态出题）
+                <Sparkles size={15} /> 演示题库模式（配置 DeepSeek API Key 或使用公共体验额度可解锁实时动态出题）
               </>
             )}
           </div>
+
+          {quizSource === 'demo' && quizFallbackReason && (
+            <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <div>
+                <div className="font-medium">AI 实时出题未成功，已回退本地示范题库</div>
+                <div className="mt-0.5 text-xs opacity-90">{quizFallbackReason}</div>
+                <div className="mt-0.5 text-xs opacity-90">
+                  请到“设置与模型配置”测试连通性，确认 Base URL、API Key 与账户余额后重试。
+                </div>
+              </div>
+            </div>
+          )}
 
           {!showReport ? (
             <>

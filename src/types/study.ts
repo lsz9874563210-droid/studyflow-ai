@@ -256,7 +256,7 @@ export interface StudyPlan {
   goal: GoalLevel
   tasks: StudyTask[]
   /** 课表来源 */
-  source?: 'deepseek' | 'demo'
+  source?: 'deepseek' | 'public' | 'demo'
   /** 排课策略说明 */
   strategyNote?: string
   /** 排课时的已学进度基准 */
@@ -336,8 +336,8 @@ export interface LectureNote {
   chapterId?: string
   /** 关联章节名称 */
   chapterTitle?: string
-  /** 总结来源：DeepSeek 实时提炼 / 本地演示 */
-  sourceType?: 'deepseek' | 'demo'
+  /** 总结来源：个人 DeepSeek Key / 公共免费体验通道 / 本地演示 */
+  sourceType?: 'deepseek' | 'public' | 'demo'
   createdAt: string
 }
 
@@ -417,6 +417,10 @@ export interface HandwritingGradeResult {
   standardSolution: string
   /** 是否来自视觉演示模式 */
   isDemo: boolean
+  /** 是否来自公共免费体验通道（而非个人 API Key） */
+  isPublic?: boolean
+  /** 已配置模型但真实调用失败时的中文原因（页面据此提示，而非静默降级） */
+  fallbackReason?: string
 }
 
 /* ===================== 按账号隔离的学习状态存储 ===================== */

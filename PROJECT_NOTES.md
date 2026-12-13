@@ -312,6 +312,66 @@
 
 ---
 
+### 2026-12-13 · 联调收尾：DeepSeek + Qwen-VL 双 API 真实调用就绪
+
+**本阶段目标**
+- 不做新功能，只做“用户填入自己的两把 API Key 后即可真实联调”的全面核对与收尾加固：安全隔离复查、文本四场景真实调用、视觉两场景真实识图、CORS 与桌面端请求通道、图片压缩链路、降级原因可见性。
+
+**主要改动**
+- `src/services/aiClient.ts`：
+  - 新增统一传输层 `sendModelRequest`：浏览器 / PWA 走 `fetch`，Electron 桌面端优先走 preload 暴露的 IPC 安全通道（主进程发起请求），彻底规避浏览器 CORS。
+  - 网络异常统一翻译为可执行中文提示（超时、CORS / 网络不可达、桌面通道失败），HTTP 错误按 401/403/404/429/5xx 给出排查建议。
+  - DeepSeek 四类文本请求（摸底、排课、课堂总结、自适应出题 + 键盘主观题批改）启用官方 JSON Output（`response_format: json_object`，仅 `deepseek-chat` 系列；`deepseek-reasoner` 自动跳过）。
+  - JSON 容错强化：代码块剥离、尾随逗号修复、逐字符修复未转义 LaTeX 反斜杠；并还原被 JSON 解析吞掉的 `\frac`、`\theta` 等控制符，避免公式变乱码。
+  - 真实调用失败时不再静默回退：`fallbackReason` 随结果返回，页面显式提示“已回退演示 / 本地兜底”及具体原因。
+  - `callQwenVision` 统一在发送前做白底合成 + 最长边 1024px + JPEG 压缩，降低识图耗时与 Token 成本。
+- `electron/main.cjs` / `electron/preload.cjs`：新增 `studyflow:ai-request` 主进程请求通道，仅允许 `https` + `api.deepseek.com` / `dashscope.aliyuncs.com` 白名单域名，限制请求体 12MB 与 1~120 秒超时，不记录任何 Key 日志；`contextIsolation` 与 `sandbox` 保持开启。
+- `src/pages/Settings.tsx`：填入 Qwen-VL Key 后点击“保存配置”自动取消“强制视觉演示模式”（手动勾选则尊重手动选择），并显示保存结论；安全说明补充 CORS 与桌面通道说明。
+- `src/lib/imageUtils.ts` / `src/components/HandwritingPad.tsx`：上传压缩默认最长边 1024px；画板导出宽度封顶 1024px（白底 PNG），送模型前再统一转白底 JPEG。
+- `src/pages/SubjectDiagnostic.tsx`、`DailyPlan.tsx`、`Mistakes.tsx`、`QuizMe.tsx`：展示真实调用失败原因与排查指引。
+
+**安全复查**
+- 全仓无 `sk-` 形式硬编码 Key；`.env.local`、`release/`、`dist-electron/` 均被 `.gitignore` 排除且未被跟踪。
+- 云端快照构建走 `aiPreferences` 白名单（仅 provider / baseUrl / model / enabled）+ `stripSecrets` 递归剥离 `apiKey` / `encryptedApiKey` / `imageDataUrl`；离线 `.studyflow.json` 复用同一快照，导入时 `mergeAiPreferencesKeepKeys` 强制保留本机密文 Key。
+
+**自检结果**
+- `npm run build`：TypeScript 与 Vite 生产构建零错误（本机无全局 Node，改用 `ELECTRON_RUN_AS_NODE=1` + 仓库内 Electron 作为 Node 运行时执行，等价于 `npm run build`）。
+- `npm run lint`：`Found 0 warnings and 0 errors`。
+
+---
+
+### 2026-12-13 · 第 8 阶段：服务端安全代理 + 公共免费体验额度 + BYOK 三层调用架构
+
+**本阶段目标**
+- 在保证 API Key 绝对不进代码的前提下，让在线网页版与桌面版的评委 / 他人不填 Key 也能免费体验限定次数的真实 AI（DeepSeek 文本 + 通义千问 Qwen-VL 视觉），超出限额后引导填写个人 Key 或自动降级为演示模式。
+
+**主要改动**
+- 新增 `api/ai-proxy.ts`（Vercel 服务端云函数，Node runtime）：
+  - 仅在服务端读取 `process.env.DEEPSEEK_API_KEY` / `QWEN_API_KEY` / 可选 `DEMO_PASSCODE`，任何响应都不回传密钥内容或片段；
+  - 统一接收 `{ provider, messages, model, temperature, max_tokens, passcode }`，按 provider 转发到 DeepSeek / 阿里云百炼的 `/chat/completions`；
+  - 模型白名单（`deepseek-chat` / `deepseek-reasoner`、`qwen-vl-plus` / `qwen-vl-max`），文本 `max_tokens` 强制封顶 2048，视觉请求体上限 2MB，消息体做角色 / 条数 / 长度校验，图片仅接受 `data:image/(png|jpeg|webp);base64,`；
+  - 防刷限流：按「访问者 IP + 北京时间当日 + provider」计数，普通访客文本 8 次/日、识图 3 次/日；单实例全局熔断文本 150 次、识图 50 次；跨天自动清理过期计数；
+  - 通行码与环境变量 `DEMO_PASSCODE` 一致时放行，且不计入访客与全局额度（路演 / 评委复核场景）；
+  - 每次响应通过 `X-AI-Remaining` / `X-AI-Limit` / `X-AI-Bypass` / `X-AI-Channel` 响应头回传剩余额度，并 `Access-Control-Expose-Headers` 允许跨域读取；超限返回 HTTP 429 + 中文 JSON 提示；
+  - `GET /api/ai-proxy?action=status` 返回两个通道是否已配置、当前访客剩余额度与通行码是否解锁。
+- 新增 `src/lib/publicQuota.ts`：公共体验通道状态机（unknown / checking / available / unavailable）、剩余额度刷新、通行码本地读写、`applyQuotaFromResponse` 依据响应头实时更新额度，以及 `useAiRunSource` 统一计算「个人 API / 公共免费真 AI / 本地演示」三态来源，供顶栏与设置页共用。
+- `src/services/aiClient.ts` 升级为三层优先级：个人 Key 直连（不限流）→ 公共 `/api/ai-proxy`（消耗每日额度）→ 本地演示；解析失败、429、未配置或离线时均把中文原因通过 `fallbackReason` 回传页面；新增 `'public'` 来源标识贯穿摸底、排课、课堂总结、自适应出题、错题识图与手写批改。
+- `src/components/layout/TopBar.tsx` 新增 AI 运行来源徽章；`src/pages/Settings.tsx` 新增「AI 运行来源」卡片（文本 / 视觉分行展示、刷新额度）与折叠式「路演 / 评委通行码」输入；视觉状态提示区分个人 Key 强制演示、公共体验兜底与纯本地演示三种情形。
+- 新增 `vercel.json`：`rewrites` 使用负向先行断言排除 `/api/*`，确保 SPA 路由回退不拦截云函数；云函数 `maxDuration` 60 秒。
+- 重写 `.env.example`：只保留变量名与用途注释（`VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`、`DEEPSEEK_API_KEY`、`QWEN_API_KEY`、`DEMO_PASSCODE`、`VITE_PROXY_BASE_URL`），不含任何真实值。
+
+**服务端代理安全隔离机制**
+- 密钥只存在于 Vercel 环境变量与云函数运行时内存中，前端打包产物、LocalStorage、云端快照与离线导出均不包含公共体验密钥；
+- 代理对每个请求做 provider 白名单、模型白名单、体积上限、消息结构校验与额度判定，上游异常统一改写为中文提示，避免把服务商原始报错透传给前端；
+- `VITE_PROXY_BASE_URL` 仅用于让 Electron 桌面端复用已部署的代理域名，本身不是密钥，可安全暴露。
+
+**自检结果**
+- `tsc -b`（TypeScript 项目引用构建）：零错误。
+- `oxlint`：`Found 0 warnings and 0 errors`（47 个文件）。
+- `vite build`：生产构建成功，无告警。
+
+---
+
 ## 二、第三方开源依赖清单
 
 > 版本为当前实际安装版本；开源协议以各包 `package.json` 声明为准。
@@ -349,9 +409,10 @@
    - 多端位图图标（`public/icon-192.png`、`public/icon-512.png`、`build/icon.png`）由仓库内 `scripts/generate-icons.mjs` 以几何图形程序化绘制并由 Node 内置 `zlib` 编码生成，不含外部图片资源，可随源码一并分发。
    - 本阶段未引入任何 AI 生成图片或商业图库资源。
 4. **外部 AI 服务**：
-   - 文本推理：DeepSeek（用户自带 API Key）。
-   - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key；本阶段暂跳过充值，未填 Key 时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
-   - 所有 API Key 仅在用户本机浏览器以轻量加密方式保存，**严禁硬编码进源码或提交 Git**，本项目源码不含任何真实密钥。
+   - 文本推理：DeepSeek（用户自带 API Key，或使用本项目 Vercel 云函数提供的公共体验额度）。
+   - 多模态视觉：阿里云百炼 Qwen-VL（用户自带 API Key，或使用公共体验额度；均不可用时走本地视觉演示模式 Mock Demo，不产生任何扣费）。
+   - 公共体验额度的密钥仅保存在部署方（本项目作者）的 Vercel 环境变量中，访客前端无法读取；普通访客默认每天文本 8 次、识图 3 次，超出后引导填写个人 Key 或降级演示模式。
+   - 所有个人 API Key 仅在用户本机浏览器以轻量加密方式保存，**严禁硬编码进源码或提交 Git**，本项目源码不含任何真实密钥。
 5. **云端同步服务**：Supabase 免费项目（用户自带 Project URL 与 anon public key，遵循 Supabase 服务条款）。仅存储与同步脱敏后的学习数据快照（进度、掌握度、课表、错题文本与轻缩略图、课堂总结、模型 Base URL / 模型名偏好），**绝不包含 DeepSeek / Qwen-VL 的 API Key**；所有表开启 RLS，仅允许 `auth.uid() = user_id` 读写本人数据。
 6. **本地数据**：零后端，账号档案与配置存于浏览器 LocalStorage，错题原图等大对象存于 IndexedDB（`idb`），不随源码或 Git 提交。离线学习档案由用户主动导出为 `.studyflow.json`，导出内容已自动脱敏。
 
@@ -366,6 +427,7 @@
 - [x] 模块 5：出题考考我与平板触屏笔手写批改
 - [x] 模块 6：Supabase 免费云端账号与跨端同步 + 离线档案导入导出
 - [x] 模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
+- [x] 模块 8：服务端安全代理 + 公共免费体验额度 + BYOK 个人密钥三层调用架构
 
 ---
 

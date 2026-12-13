@@ -1,40 +1,29 @@
-# V1.2.1 赛前封板只读代码审查记录（REVIEW_NOTES）
+# V1.2.2 + V1.2.3 线上热修与双端同步封包审查记录（REVIEW_NOTES）
 
 - 审查时间：2026-12-13
-- 审查对象：`858505e`（`feat(v1.2.1): dispute recrunch, proxy rollback, 7-day sample profile and supabase grant`）
-- 审查方式：只读核对 `docs/collab/TRAE_REPORT.md`、`docs/supabase_schema.sql`、`functions/api/ai-proxy.ts`、`api/ai-proxy.ts`、`src/store/AppContext.tsx`、`src/pages/QuizMe.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/Mistakes.tsx`、`src/components/AiTutorDrawer.tsx`、`src/components/layout/AppLayout.tsx`、`src/services/aiClient.ts`、`src/data/demo.ts`，并执行全仓合规与引号扫描。
-- 总体结论：**V1.2.1 封板验收完全通过（零缺陷、全线绿灯；V3 赛前冻结版全部规划功能均已高质量落地并验证）**。
+- 审查对象：`ea44531`（V1.2.2 全学科 AI 容错与通行码无限次展示）→ `de4c177`（清理报告 8 处直角引号）→ **`3044a78`（V1.2.3 通行码全链路根治、PWA 缓存刷新与 PC 桌面端全量对齐重封包）**
+- 总体结论：**验收完全通过（零缺陷、全仓 0 直角引号、0 硬编码 Key，线上网页版与 PC 桌面版已 100% 同步对齐）**。
 
 ---
 
-## 一、全部通过项核验
+## 一、核心核验清单
 
-1. **V1.2 的 4 处轻量微抛光全部清零**：
-   - `docs/collab/TRAE_REPORT.md` 示例直角引号已清理，全仓（`src/` + `functions/` + `api/` + `docs/` + `README.md` + `PROJECT_NOTES.md`）扫描结果为严格 **0 直角引号**；
-   - `src/pages/Mistakes.tsx` 刚提炼课堂总结卡底部已增设“根据本节讲义出 3 道巩固题 →”主按钮，历史列表已改文字按钮“出 3 题”且不强绑章节；
-   - `src/components/AiTutorDrawer.tsx` 顶栏已展示 `learnerTags` 学习档案胶囊，提交后已配齐“没看懂 / 换一种讲法”一键快捷芯片；
-   - `src/components/QuotaHint.tsx` 统一提供扣前额度提示、额度耗尽温和引导与“复用历史题 · 不消耗 AI 额度”免费复盘标识。
-2. **模块 A：AI 答案纠错与争议撤分闭环**：
-   - `markAttemptDisputed` 已联动 `recomputeKnowledgeNodes` 全站重算掌握度、薄弱点与复习排期，且支持撤销标记恢复；
-   - 常规答题、专注模式、历史练习回看与摸底复盘 4 类场景均已接入争议标记与 `recheckQuizQuestion` 重新核查；
-   - `src/services/aiClient.ts` 已在 4 处入口接入 `isChoiceQuestionConsistent` 前置拦截重复选项、下标越界与解析冲突。
-3. **模块 B：服务端代理失败回滚与额度透明**：
-   - `functions/api/ai-proxy.ts` 与 `api/ai-proxy.ts` 同步实现 `unbump` + `hasValidCompletion`：上游非 2xx、空回复、超时或网络异常均立即回滚访客与全局计数，错误提示明确“本次失败未消耗免费体验额度”。
-4. **模块 C：独立隔离的 7 天体验示例学习档案**：
-   - `src/data/demo.ts` 通过 `buildSevenDayDemoStudyData` 由真实 23 条 7 天作答证据派生五态俱全的知识地图（含“9 天未复习仍保持 90 分熟练掌握”经典对照点）、1 份测评、2 组历史、4 道典型错题、1 份课堂总结与 14 天灵活课表；
-   - 全站顶部展示诚实声明横幅与“重置示例状态”按钮（`resetDemoProfile`）；`AppContext.tsx` L1404 / L1517 / L1544 多点阻断游客账号上云，与真实个人账号物理隔离。
-5. **模块 D：`docs/supabase_schema.sql` 权限与幂等加固**：
-   - 已撤销 `anon` 与 `public` 权限，显式向 `authenticated` 授予 schema usage 与 `select / insert / update / delete`，三条 RLS 策略前均补齐 `drop policy if exists` 且 update 补全 `with check`。
-6. **工程质量与安全红线**：
-   - `tsc -b` 0 error、`oxlint` 0 error & 0 warning（55 文件）、`vite build` 无 >500 kB 告警（最大 chunk `index` 402.06 kB）；
-   - 25 项纯函数回归断言全部通过；0 硬编码 API Key、无 `pdfjs-dist`、无全局深色模式、未新增第三方 npm 依赖、`release/` 与 `.env.local` 未入库。
-
----
-
-## 二、后续行动纪律（进入“只修不增”真实试用与终版交付期）
-
-- 截至 2026-12-13，V3 冻结版（V1.1 + V1.2 + V1.2.1）已全部提前高质量封板，原则上**停止新增任何功能**；
-- 下一步工作重点：
-  1. 确认 Cloudflare Pages 已基于 `858505e` 自动部署生效，验证线上版与新版失败回滚代理；
-  2. 邀请 5~10 名真实大学同学开展 20~30 分钟真实试用，匿名记录 7 项可用性与效果指标；
-  3. 集中修复真实试用中暴露的问题（仅修 Bug 与微调参数）→ 统一重打最终 Windows `.exe` 安装包 → 截终版高清图、录 60 秒路演视频、模拟答辩并提交参赛。
+1. **服务端代理通行码加固（`functions/api/ai-proxy.ts` & `api/ai-proxy.ts`）**：
+   - `isPasscodeValid` 已改为忽略大小写与首尾空白匹配；
+   - `GET ?action=status` 已新增非敏感自诊断字段 `passcodeConfigured` 与 `passcodeExpectedLength`（线上实测已生效，返回 `passcodeConfigured: true, passcodeExpectedLength: 8`）；
+   - `deepseek.maxTokens` 已提升至 `4096`，`bypass === true` 全程跳过 `bump` 且恒定返回满额与 `X-AI-Bypass: true`。
+2. **前端状态机根因清零（`src/lib/publicQuota.ts` & `src/services/aiClient.ts`）**：
+   - `refreshPublicQuota(force = false)` 引入递增 `requestSeq` + `cache: 'no-store'`，彻底消除并发 `inflight` 竞态覆盖新通行码；
+   - `setDemoPasscode` 同步重置 `passcodeUnlocked` 并注册跨标签页 `storage` 监听；
+   - 新增 `parseHeaderInt` 根治缺失响应头 `Number(null) === 0` 误刷零；
+   - `resolvePublicChannel`、`useAiRunSource`、`aiClient.ts` 三处余量归零拦截均已对解锁态直放。
+3. **设置页透明真校验（`src/pages/Settings.tsx`）**：
+   - `savePasscode` 已改为 `async` 并 `await refreshPublicQuota(true)`，按真实结果分绿/红/灰三色提示（失败明确报“你输入了 X 位，服务端配置为 Y 位”），彻底消除假绿勾；
+   - 通行码输入框新增明文/密文小眼睛与回车保存；设置页“文本推理 / 视觉识图”两张小卡与说明文字在解锁态均切为“通行码已解锁 · 无限次使用（不消耗公共额度）”。
+4. **网页端与 PC 桌面端 100% 同步封包**：
+   - `public/sw.js` 缓存版本升至 `studyflow-shell-v3` / `studyflow-runtime-v2`；
+   - PC 桌面端已通过构建时环境变量同步注入线上代理地址与官方 Supabase 公开配置，重打最新 Windows 安装包 `release/StudyFlow-AI-Setup-1.0.0.exe`（128,119,738 字节，SHA256 `43F8B483...2362BCA`）与免安装版 `release/win-unpacked/StudyFlow AI.exe`，`app.asar` 核验全部特征命中，实机启动非白屏；
+   - 本机已同步删除 `Downloads` 中的旧版应用目录与旧安装包（保留 `.studyflow.json` 备份），桌面与开始菜单快捷方式均已绑定最新 V1.2.3 `StudyFlow AI.exe`。
+5. **工程质量与安全红线**：
+   - `tsc -b` 0 error、`oxlint` 0 error & 0 warning（55 文件）、`vite build` 无 >500 kB 告警（最大 409.08 kB）；
+   - 16 项 V1.2.3 专项断言 + 98 项 V1.2.2 全学科断言全通过；全仓严格 0 直角引号、0 硬编码私有 Key、`release/` 与 `.env.local` 未入库。

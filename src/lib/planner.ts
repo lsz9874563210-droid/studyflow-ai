@@ -26,12 +26,39 @@ export interface StudyPlanParams {
   learnedWeakNodes: KnowledgeNode[]
   unlearnedChapters: ChapterNode[]
   allChapters: ChapterNode[]
+  /** 考试日期（YYYY-MM-DD），存在时按倒计时推算总天数并展示倒计时 */
+  examDate?: string
+  /** 周一~周日每日可用分钟数；缺省时沿用统一 dailyMinutes */
+  weeklyMinutes?: [number, number, number, number, number, number, number]
+  /** 15 分钟快刷模式：每天只安排 15 分钟的轻量任务 */
+  fastMode?: boolean
+  /** 课表第 1 天对应的日期（ISO），用于把 dayIndex 映射到星期与倒计时 */
+  startDate?: string
 }
 
 type TaskDraft = Omit<StudyTask, 'id' | 'dayIndex' | 'minutes' | 'completed'>
 
 function clampInteger(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(Number.isFinite(value) ? value : min)))
+}
+
+const MS_PER_DAY = 86400000
+
+function startOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate())
+}
+
+/** 周一 = 0 … 周日 = 6 */
+function monFirstWeekday(date: Date): number {
+  return (date.getDay() + 6) % 7
+}
+
+/** 某一天（dayIndex 从 1 开始）可用的学习分钟数：15 分钟模式 / 按星期分配 / 统一时长 */
+function minutesForDay(dayIndex: number, params: StudyPlanParams): number {
+  if (params.fastMode) return 15
+  const start = params.startDate ? startOfDay(new Date(params.startDate)) : startOfDay(new Date())
+  const target = new Date(start.getTime() + (dayIndex - 1) * MS_PER_DAY)
+  return params.weeklyMinutes?.[monFirstWeekday(target)] ?? params.dailyMinutes
 }
 
 function allocateTasks(drafts: TaskDraft[], dayIndex: number, dailyMinutes: number): StudyTask[] {
@@ -92,7 +119,14 @@ function practiceDraft(chapter: ChapterNode | undefined, goal: GoalLevel, index:
  * 每天任务分钟数之和严格等于 dailyMinutes，全程无网络依赖。
  */
 export function buildLocalStudyPlan(params: StudyPlanParams, accountId: string): StudyPlan {
-  const totalDays = clampInteger(params.totalDays, 3, 30)
+  const startDate = params.startDate ?? new Date().toISOString()
+  let totalDays = clampInteger(params.totalDays, 3, 30)
+  if (params.examDate) {
+    const start = startOfDay(new Date(startDate))
+    const exam = startOfDay(new Date(params.examDate))
+    const diff = Math.round((exam.getTime() - start.getTime()) / MS_PER_DAY) + 1
+    totalDays = clampInteger(diff, 1, 30)
+  }
   const dailyMinutes = clampInteger(params.dailyMinutes, 20, 240)
   const weakNodes = [...params.learnedWeakNodes]
     .filter((node) => node.isLearned)
@@ -143,7 +177,10 @@ export function buildLocalStudyPlan(params: StudyPlanParams, accountId: string):
       }
     }
 
-    tasks.push(...allocateTasks(drafts, day, dailyMinutes))
+    const dayMinutes = minutesForDay(day, params)
+    if (dayMinutes > 0) {
+      tasks.push(...allocateTasks(drafts, day, dayMinutes))
+    }
   }
 
   const scope = params.directionLabel ? `${params.subjectLabel} ${params.directionLabel}` : params.subjectLabel
@@ -153,7 +190,14 @@ export function buildLocalStudyPlan(params: StudyPlanParams, accountId: string):
   const progressNote = unlearnedChapters.length
     ? `${weakNodes.length ? `第 ${reviewDays + 1}～${totalDays} 天` : '按章节顺序'}顺延推进${unlearnedChapters[0].title}至${unlearnedChapters[unlearnedChapters.length - 1].title}`
     : '后续按目标程度安排薄弱点攻坚与全真章节综合冲刺'
-  const strategyNote = `已针对${params.gradeLabel}${scope}画像：${reviewNote}，${progressNote}，每日约 ${dailyMinutes} 分钟。`
+  const flexibilityNote = [
+    params.examDate ? `考试倒计时 ${totalDays} 天` : '',
+    params.fastMode ? '15 分钟快刷模式' : '',
+    params.weeklyMinutes ? '按星期分配每日时长' : '',
+  ]
+    .filter(Boolean)
+    .join('、')
+  const strategyNote = `已针对${params.gradeLabel}${scope}画像：${reviewNote}，${progressNote}，每日约 ${dailyMinutes} 分钟${flexibilityNote ? `（${flexibilityNote}）` : ''}。`
 
   return {
     id: genId('plan'),
@@ -167,6 +211,42 @@ export function buildLocalStudyPlan(params: StudyPlanParams, accountId: string):
     source: 'demo',
     strategyNote,
     currentChapterTitle: params.currentChapterTitle,
+    examDate: params.examDate,
+    weeklyMinutes: params.weeklyMinutes,
+    startDate,
     createdAt: new Date().toISOString(),
   }
+}
+
+/**
+ * 未完任务顺延：把今天之前仍未完成的复盘 / 练习 / 新课任务挪到今天，
+ * 已完成任务保留在原日期。返回新的 plan（不可变），无变化时返回原引用。
+ */
+export function rolloverUnfinishedTasks(plan: StudyPlan, now: Date = new Date()): StudyPlan {
+  if (!plan.startDate) return plan
+  const start = startOfDay(new Date(plan.startDate))
+  const todayIndex = Math.max(1, Math.min(plan.totalDays, Math.round((startOfDay(now).getTime() - start.getTime()) / MS_PER_DAY) + 1))
+  let changed = false
+  const tasks = plan.tasks.map((task) => {
+    if (
+      !task.completed &&
+      task.dayIndex < todayIndex &&
+      (task.type === 'review' || task.type === 'practice' || task.type === 'new_chapter')
+    ) {
+      changed = true
+      return { ...task, dayIndex: todayIndex }
+    }
+    return task
+  })
+  if (!changed) return plan
+  tasks.sort((a, b) => a.dayIndex - b.dayIndex)
+  return { ...plan, tasks }
+}
+
+/** 距考试还有多少天（基于 plan.startDate 与 examDate）；无考试日返回 null */
+export function examCountdownDays(plan: StudyPlan, now: Date = new Date()): number | null {
+  if (!plan.examDate) return null
+  const exam = startOfDay(new Date(plan.examDate))
+  const diff = Math.round((exam.getTime() - startOfDay(now).getTime()) / MS_PER_DAY)
+  return diff
 }

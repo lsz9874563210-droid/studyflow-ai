@@ -28,9 +28,11 @@ import type { QuizTarget } from '@/data/module5Demo'
 import type { DiagnosticQuizParams } from '@/lib/diagnostic'
 import { buildLocalStudyPlan } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
+import { ERROR_TYPE_CONFIG, normalizeErrorType } from '@/lib/errorTypes'
 import type {
   DiagnosticQuestion,
   EnglishDirection,
+  ErrorType,
   FormulaItem,
   HandwritingGradeResult,
   HandwritingStepFeedback,
@@ -932,6 +934,9 @@ export async function generateStudyPlan(
           source,
           strategyNote,
           currentChapterTitle: params.currentChapterTitle,
+          examDate: params.examDate,
+          weeklyMinutes: params.weeklyMinutes,
+          startDate: params.startDate ?? new Date().toISOString(),
           createdAt: new Date().toISOString(),
         },
       }
@@ -969,6 +974,8 @@ export interface MistakeAnalysisResult {
   errorDiagnosis: string
   standardSolution: string
   knowledgeIds: string[]
+  /** V1.2：6 大标准错因分类（学生可手改确认） */
+  errorType?: ErrorType
   /** true 表示来自本地视觉演示模式 */
   isDemo: boolean
   /** true 表示本次识图走的是公共免费体验通道（而非个人 Key） */
@@ -992,10 +999,11 @@ function buildMistakePrompt(params: MistakeAnalysisParams): string {
     '1. recognizedLatex：识别出的题干，公式使用 $...$ 或 $$...$$ 包裹的 LaTeX；',
     '2. errorDiagnosis：逐条列出具体错因（分点，结合学生作答步骤）；',
     '3. standardSolution：标准解析与关键步骤，公式使用 LaTeX；',
-    '4. knowledgeIds：关联知识点ID数组（1～3 个，只能来自上方清单）。',
+    '4. knowledgeIds：关联知识点ID数组（1～3 个，只能来自上方清单）；',
+    '5. errorType：从以下 6 类中选最主要的一项：concept_gap（概念不清）、formula_error（公式记忆错误）、strategy_missing（解题思路缺失）、calculation_error（计算错误）、reading_error（审题错误）、prerequisite_gap（知识前置不足）。',
     '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
     '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
-    '{"recognizedLatex":"题干","errorDiagnosis":"错因","standardSolution":"标准解析","knowledgeIds":["知识点ID"]}',
+    '{"recognizedLatex":"题干","errorDiagnosis":"错因","standardSolution":"标准解析","knowledgeIds":["知识点ID"],"errorType":"strategy_missing"}',
   ]
     .filter(Boolean)
     .join('\n')
@@ -1027,6 +1035,7 @@ export async function analyzeMistakeImage(
         errorDiagnosis?: unknown
         standardSolution?: unknown
         knowledgeIds?: unknown
+        errorType?: unknown
       }
       const recognizedLatex = restoreLatex(asString(parsed.recognizedLatex).trim())
       const errorDiagnosis = restoreLatex(asString(parsed.errorDiagnosis).trim())
@@ -1037,6 +1046,8 @@ export async function analyzeMistakeImage(
             .map((item) => asString(item).trim())
             .filter((id) => validIds.has(id))
         : []
+      // errorType 为可选增强字段，模型漏填不阻塞识图主流程
+      const errorType = normalizeErrorType(asString(parsed.errorType))
       if (!recognizedLatex || !errorDiagnosis || !standardSolution || knowledgeIds.length === 0) {
         throw new Error('返回 JSON 缺少必要字段，或知识点 ID 不在本学科大纲范围内')
       }
@@ -1045,6 +1056,7 @@ export async function analyzeMistakeImage(
         errorDiagnosis,
         standardSolution,
         knowledgeIds: Array.from(new Set(knowledgeIds)).slice(0, 3),
+        errorType,
         isDemo: false,
         isPublic: source === 'public',
       }
@@ -1062,6 +1074,7 @@ export async function analyzeMistakeImage(
     errorDiagnosis: demo.errorDiagnosis,
     standardSolution: demo.standardSolution,
     knowledgeIds: matchedIds.length > 0 ? matchedIds : params.knowledgeOptions.slice(0, 2).map((item) => item.id),
+    errorType: 'strategy_missing',
     isDemo: true,
     fallbackReason,
   }
@@ -1463,6 +1476,7 @@ function normalizeGradeResult(raw: unknown): HandwritingGradeResult {
     recognizedSteps?: unknown
     errorSummary?: unknown
     standardSolution?: unknown
+    errorType?: unknown
   }
   const scoreRaw = Number(obj.score)
   const score = Number.isFinite(scoreRaw) ? Math.max(0, Math.min(100, Math.round(scoreRaw))) : NaN
@@ -1486,12 +1500,15 @@ function normalizeGradeResult(raw: unknown): HandwritingGradeResult {
   ) {
     throw new Error('返回 JSON 缺少 score / recognizedSteps / errorSummary / standardSolution')
   }
+  const isCorrect = obj.isCorrect === true
   return {
-    isCorrect: obj.isCorrect === true,
+    isCorrect,
     score,
     recognizedSteps,
     errorSummary,
     standardSolution,
+    // 仅答错时给出错因分类，用于针对性再练
+    errorType: isCorrect ? undefined : normalizeErrorType(asString(obj.errorType)),
     isDemo: false,
   }
 }
@@ -1507,10 +1524,11 @@ function buildHandwritingGradePrompt(params: HandwritingGradeParams): string {
     '2. score：0~100 的综合得分；',
     '3. recognizedSteps：逐行批改数组，每项含 step（识别出的该行，公式用 $...$ 包裹）、status（correct / error / warning）、comment（中文点评）；',
     '4. errorSummary：整体错因总结或改进建议；',
-    '5. standardSolution：标准推导过程，公式用 $...$ 或 $$...$$。',
+    '5. standardSolution：标准推导过程，公式用 $...$ 或 $$...$$；',
+    '6. errorType：仅当 isCorrect 为 false 时，从 6 类中选最主要的一项：concept_gap（概念不清）、formula_error（公式记忆错误）、strategy_missing（解题思路缺失）、calculation_error（计算错误）、reading_error（审题错误）、prerequisite_gap（知识前置不足）；答对时可省略。',
     '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
     '严格只返回 JSON，不要输出 JSON 之外的任何文字：',
-    '{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"$...$","status":"correct","comment":"点评"}],"errorSummary":"错因总结","standardSolution":"标准推导"}',
+    '{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"$...$","status":"correct","comment":"点评"}],"errorSummary":"错因总结","standardSolution":"标准推导","errorType":"calculation_error"}',
   ].join('\n')
 }
 
@@ -1598,9 +1616,10 @@ export async function gradeTextSubjectiveAnswer(
               '请按逐条要点批改，返回字段与要求：',
               '1. isCorrect：整体是否正确；2. score：0~100；',
               '3. recognizedSteps：逐条批改数组 { step, status: correct/error/warning, comment }；',
-              '4. errorSummary：错因总结或改进建议；5. standardSolution：标准答案要点。',
+              '4. errorSummary：错因总结或改进建议；5. standardSolution：标准答案要点；',
+              '6. errorType：仅当答错时从 6 类选最主要的一项：concept_gap / formula_error / strategy_missing / calculation_error / reading_error / prerequisite_gap。',
               '注意：JSON 字符串中的单个反斜杠需转义为两个反斜杠（如 \\int 应写为 \\\\int）。',
-              '严格只返回 JSON：{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"要点","status":"correct","comment":"点评"}],"errorSummary":"总结","standardSolution":"标准答案"}',
+              '严格只返回 JSON：{"isCorrect":false,"score":65,"recognizedSteps":[{"step":"要点","status":"correct","comment":"点评"}],"errorSummary":"总结","standardSolution":"标准答案","errorType":"strategy_missing"}',
             ].join('\n'),
           },
         ],
@@ -1617,6 +1636,11 @@ export async function gradeTextSubjectiveAnswer(
   const ratio = textOverlapRatio(answer, params.question.referenceAnswer)
   const isCorrect = ratio >= 0.45
   const score = Math.max(45, Math.min(95, Math.round(50 + ratio * 45)))
+  const errorType: ErrorType | undefined = isCorrect
+    ? undefined
+    : ratio < 0.25
+      ? 'concept_gap'
+      : 'strategy_missing'
   return {
     isCorrect,
     score,
@@ -1638,7 +1662,288 @@ export async function gradeTextSubjectiveAnswer(
       ? '整体方向正确，建议再检查符号与细节表述，确保与标准推导完全一致。'
       : '作答与标准答案要点差距较大，建议先看解析再独立重写一遍关键步骤。',
     standardSolution: params.question.explanation || params.question.referenceAnswer,
+    errorType,
     isDemo: true,
     fallbackReason,
   }
+}
+
+/* ===================== V1.2 模块 C：AI 老师三层分层引导抽屉 ===================== */
+
+export type AiTutorMode = 'hint' | 'guided' | 'explain'
+
+export interface AiTutorMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface AiTutorParams {
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  gradeLabel: string
+  question: QuizQuestion
+  mode: AiTutorMode
+  round: number
+  maxRounds: number
+  learnerTags?: string[]
+  answerSoFar?: string
+  history?: AiTutorMessage[]
+}
+
+export interface AiTutorReply {
+  reply: string
+  suggestedQuestion?: string
+  isDemo: boolean
+  isPublic?: boolean
+  fallbackReason?: string
+}
+
+function buildAiTutorPrompt(params: AiTutorParams): string {
+  const scope = params.directionLabel
+    ? `${params.subjectLabel}（${params.directionLabel}）`
+    : params.subjectLabel
+  const modeGuide =
+    params.mode === 'hint'
+      ? '【提示我】只给一句方向性提示，绝不透露答案、最终结论或完整推导；可在结尾抛一个引导性小问题。'
+      : params.mode === 'guided'
+        ? '【引导我】把解题拆成 2~3 个极短步骤，每步只给方向不写完整答案；最后用 suggestedQuestion 抛一个该步骤的小问题，让学生先回答再继续。'
+        : '【讲给我听】完整讲解这道题的思路与标准推导，可以揭示答案与关键步骤，适合提交后复盘。'
+  const historyText =
+    params.history && params.history.length > 0
+      ? '\n【之前的对话】\n' +
+        params.history
+          .map((item) => `${item.role === 'user' ? '学生' : '老师'}：${item.content}`)
+          .join('\n')
+      : ''
+  return [
+    `你是一位耐心的${scope}AI 老师，正在一对一引导${params.gradeLabel}学生。`,
+    `题目知识点：${params.question.knowledgeName}（${params.question.chapterTitle}）`,
+    `题目：${params.question.stem}`,
+    params.answerSoFar
+      ? `学生目前已写出的思路 / 作答：${params.answerSoFar}`
+      : '学生尚未作答，正在思考。',
+    params.learnerTags && params.learnerTags.length > 0
+      ? `该生近期画像标签：${params.learnerTags.join('、')}（据此调整讲解深浅）`
+      : '',
+    `本次请求模式：${params.mode}。${modeGuide}`,
+    `这是第 ${params.round} / ${params.maxRounds} 轮引导（最多 ${params.maxRounds} 轮），之后应让学生独立完成作答。`,
+    historyText,
+    '严格只返回 JSON：{"reply":"你的回复正文，可含 $...$ 公式","suggestedQuestion":"可选，抛给学生的下一个小问题"}',
+    '注意：JSON 字符串中单个反斜杠需转义为两个（如 \\frac 写为 \\\\frac），不要输出 JSON 以外文字。',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function demoAiTutorReply(params: AiTutorParams): AiTutorReply {
+  const name = params.question.knowledgeName || '本题知识点'
+  if (params.mode === 'explain') {
+    return {
+      reply: `我们来完整拆解这道“${name}”题（演示讲解）：先明确已知与所求，再回忆${name}的核心公式或性质，建立第一步关系后代入化简，最后回代检验符号与单位。你可以对照题目逐步完成。`,
+      suggestedQuestion: `你觉得本题最关键的一步是用${name}的哪个性质？`,
+      isDemo: true,
+    }
+  }
+  if (params.mode === 'hint') {
+    return {
+      reply: `先别着急算（演示提示）：试着从题目所求出发，倒推需要先求出哪个中间量，这往往就是${name}的入口。`,
+      suggestedQuestion: `你认为求最终结果前，必须先得到哪个量？`,
+      isDemo: true,
+    }
+  }
+  return {
+    reply: `我们分 3 小步走（演示引导）：① 圈出已知条件与所求；② 联想${name}对应的公式 / 性质，写出第一步关系式；③ 代入并化简。先完成第 ①② 步。`,
+    suggestedQuestion: `第 ② 步你打算用${name}的哪个公式或性质？先把它写出来。`,
+    isDemo: true,
+  }
+}
+
+/**
+ * 离线拆解兜底：单题引导连续 2 次 JSON 解析失败时，按知识点把题目拆成 3 步小问题。
+ * 纯本地、零 AI 额度，保证引导抽屉不卡死。
+ */
+export function buildOfflineTutorFallback(question: QuizQuestion, mode: AiTutorMode): AiTutorReply {
+  const name = question.knowledgeName || '本题知识点'
+  const steps = [
+    `先圈出题目中的已知条件与所求目标，回忆“${name}”的核心定义或公式。`,
+    `想一想：这道题应该用“${name}”的哪个性质 / 公式建立第一步关系？把它写下来。`,
+    `在草稿上完成后续推导，最后代回检验结果是否合理、单位与符号是否正确。`,
+  ]
+  const body =
+    mode === 'explain'
+      ? `AI 老师暂时连不上，我们用离线拆解一起看（离线引导模式）：\n${steps
+          .map((s, i) => `${i + 1}. ${s}`)
+          .join('\n')}`
+      : `别急着看答案，按这 3 步自己走一遍（离线引导模式）：\n${steps
+          .map((s, i) => `${i + 1}. ${s}`)
+          .join('\n')}`
+  return {
+    reply: body,
+    suggestedQuestion: `关于“${name}”，你打算先用哪个公式或性质？为什么？`,
+    isDemo: true,
+  }
+}
+
+/**
+ * AI 老师一对一引导：提示我 / 引导我 / 讲给我听。
+ * - 真实通道解析失败时抛出错误，由组件统计连续失败次数，2 次后切换离线兜底；
+ * - 无 Key / 演示模式时返回高保真演示引导，不抛错。
+ */
+export async function askAiTutor(
+  params: AiTutorParams,
+  deepseekConfig: ModelConfig,
+  forceDemo = false,
+): Promise<AiTutorReply> {
+  let fallbackReason: string | undefined
+  const channel: ChannelResolution = forceDemo
+    ? { kind: 'none' }
+    : await resolveChannel('deepseek', deepseekConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
+    const { text, source } = await sendTextModel(
+      deepseekConfig,
+      [{ role: 'user', content: buildAiTutorPrompt(params) }],
+      { temperature: 0.6, maxTokens: 1024, json: true },
+    )
+    const parsed = parseModelJSON(text, 'AI 老师引导') as {
+      reply?: unknown
+      suggestedQuestion?: unknown
+    }
+    const reply = restoreLatex(asString(parsed.reply)).trim()
+    if (!reply) throw new Error('AI 老师返回内容为空，请重试一次。')
+    const suggestedQuestion =
+      restoreLatex(asString(parsed.suggestedQuestion)).trim() || undefined
+    return { reply, suggestedQuestion, isDemo: false, isPublic: source === 'public', fallbackReason }
+  }
+  return { ...demoAiTutorReply(params), fallbackReason }
+}
+
+/* ===================== V1.2 模块 D：针对这个错误再练一道 ===================== */
+
+export interface TargetedFollowUpParams {
+  gradeLabel: string
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  node: QuizTarget
+  errorType: ErrorType
+  originalStem: string
+  difficulty?: QuizDifficulty
+}
+
+export interface TargetedFollowUpResult {
+  question: QuizQuestion | null
+  source: 'deepseek' | 'public' | 'demo'
+  fallbackReason?: string
+}
+
+function buildFollowUpPrompt(params: TargetedFollowUpParams): string {
+  const scope = params.directionLabel
+    ? `${params.subjectLabel}（${params.directionLabel}）`
+    : params.subjectLabel
+  const meta = ERROR_TYPE_CONFIG[params.errorType]
+  const diffText = QUIZ_DIFFICULTY_TEXT[params.difficulty ?? 'intermediate']
+  return [
+    `你是一位经验丰富的${scope}出题老师，正在为${params.gradeLabel}学生出“针对这个错误再练一道”的变式题。`,
+    `目标知识点：${params.node.name}（章节：${params.node.chapterTitle}，知识点ID：${params.node.id}）`,
+    `学生的错因分类：${meta.label}（${meta.short}）。教学策略：${meta.strategy}`,
+    `原题：${params.originalStem}`,
+    `请出 1 道与原题同知识点、但不同情境 / 数字的变式练习，专门帮助克服“${meta.label}”。难度：${diffText}。`,
+    '题型：优先主观推导题（适合分步推导），也可是单选题。',
+    '要求：knowledgeId 必须严格等于上方知识点ID；公式用 $...$ 包裹；JSON 中单反斜杠转义为双反斜杠。',
+    '严格只返回 JSON：{"questions":[{"type":"subjective","difficulty":"intermediate","stem":"题干","referenceAnswer":"核心步骤","explanation":"标准推导","hint":"提示","knowledgeId":"知识点ID"}]}',
+  ].join('\n')
+}
+
+/**
+ * 针对某个错因再出 1 道同知识点变式题。
+ * 复用 DeepSeek 自适应出题同一通道；失败 / 无 Key 时平滑降级为本地演示题库。
+ */
+export async function generateTargetedFollowUpQuestion(
+  params: TargetedFollowUpParams,
+  deepseekConfig: ModelConfig,
+): Promise<TargetedFollowUpResult> {
+  let fallbackReason: string | undefined
+  const channel = await resolveChannel('deepseek', deepseekConfig)
+  if (channel.kind === 'none' && channel.reason) fallbackReason = channel.reason
+  if (channel.kind !== 'none') {
+    try {
+      const { text, source } = await sendTextModel(
+        deepseekConfig,
+        [{ role: 'user', content: buildFollowUpPrompt(params) }],
+        { temperature: 0.7, maxTokens: 2048, json: true },
+      )
+      const parsed = parseModelJSON(text, '针对性再练出题')
+      const arrRaw = Array.isArray(parsed)
+        ? parsed
+        : (parsed as { questions?: unknown })?.questions
+      const arr: unknown[] = Array.isArray(arrRaw) ? arrRaw : []
+      const synthetic: AdaptiveQuizParams = {
+        gradeLabel: params.gradeLabel,
+        subjectId: params.subjectId,
+        subjectLabel: params.subjectLabel,
+        direction: params.direction,
+        directionLabel: params.directionLabel,
+        mode: 'chapter',
+        difficulty: params.difficulty ?? 'intermediate',
+        typePreset: 'subjective',
+        targets: [params.node],
+      }
+      for (const item of arr) {
+        const question = normalizeAdaptiveQuestion(item as RawAdaptiveQuestion, synthetic)
+        if (question) return { question, source }
+      }
+      throw new Error('未生成有效变式题，请重试一次。')
+    } catch (err) {
+      fallbackReason = err instanceof Error ? err.message : String(err)
+      console.warn('[generateTargetedFollowUpQuestion] 出题失败，降级演示题库：', err)
+    }
+  }
+  const demoQuestions = generateModule5DemoQuiz({
+    subjectId: params.subjectId,
+    direction: params.direction,
+    difficulty: params.difficulty ?? 'intermediate',
+    typePreset: 'subjective',
+    targets: [params.node],
+  })
+  return { question: demoQuestions[0] ?? null, source: 'demo', fallbackReason }
+}
+
+/* ===================== V1.2 模块 E：课堂讲义直出 3 题（复用自适应出题通道） ===================== */
+
+export interface LectureQuizParams {
+  gradeLabel: string
+  subjectId: SubjectId
+  subjectLabel: string
+  direction?: EnglishDirection
+  directionLabel?: string
+  targets: QuizTarget[]
+  difficulty?: QuizDifficulty
+}
+
+/**
+ * 课堂讲义提炼出的关键知识点直出 3 题（2 选择 + 1 主观）。
+ * 直接复用模块 5 自适应出题同一条 DeepSeek 通道：0 新增 API、0 新增提示词场景。
+ */
+export async function generateLectureQuiz(
+  params: LectureQuizParams,
+  deepseekConfig: ModelConfig,
+): Promise<AdaptiveQuizResult> {
+  return generateAdaptiveQuiz(
+    {
+      gradeLabel: params.gradeLabel,
+      subjectId: params.subjectId,
+      subjectLabel: params.subjectLabel,
+      direction: params.direction,
+      directionLabel: params.directionLabel,
+      mode: 'chapter',
+      difficulty: params.difficulty ?? 'basic',
+      typePreset: 'mixed', // 2 道选择 + 1 道主观 = 3 题
+      targets: params.targets,
+    },
+    deepseekConfig,
+  )
 }

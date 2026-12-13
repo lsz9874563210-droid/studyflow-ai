@@ -544,4 +544,47 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 | 修改（页面 / 布局 / 样式） | `src/pages/Overview.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/QuizMe.tsx`、`src/pages/DailyPlan.tsx`、`src/pages/Mistakes.tsx`、`src/pages/Settings.tsx`、`src/components/layout/AppLayout.tsx`、`src/components/layout/navConfig.ts`、`src/components/HandwritingPad.tsx`、`src/index.css` |
 | 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md` |
 
+## 十三、V1.2 阶段：知识掌握地图 + 精确进度 + AI 分层引导 + 错因分类再练 + 间隔复习与灵活课表
+
+### 13.1 阶段目标与范围
+按 `docs/collab/NEXT_TASK.md`（V1.2 任务单）落地五大模块，并先完成 §0.2 的 5 处 V1.1 前置微修复（复习后刷新 `nextReviewAt`、游客演示证据基线等）。严守范围红线：不做 V1.2.1（AI 争议纠错按钮 UI、修改 `docs/supabase_schema.sql`、重塑独立 7 天示例档案）、不做全局深色模式、不引入 `pdfjs-dist`、暂不重打 Windows `.exe`、全仓 0 直角引号 / 0 硬编码 Key。
+
+### 13.2 模块完成情况
+- 模块 A 个人轻量知识掌握地图：新增 `src/components/KnowledgeMap.tsx`，按章节渲染知识点矩阵 + 五态着色，点击节点弹出详情抽屉（掌握分、证据条数、判断依据、相关错题），抽屉内一键“针对这个知识点专项练习”跳转 `/quiz?target=<kid>`；嵌入 Overview 与 SubjectDiagnostic 报告页。无重型图谱依赖。
+- 模块 B 知识点级精确进度：`LearningProgress.learnedKnowledgeIds` 精确记录已学知识点；SubjectDiagnostic 支持知识点级勾选 + “老师今天讲到这里”按章批量勾选；`resolveLearnedKnowledgeIds` 统一真相源，摸底、排课、地图均不超纲，旧账号 `currentChapterId` 100% 兼容。
+- 模块 C 跨题学习特征摘要 + AI 三层分层引导：新增 `src/lib/learnerProfile.ts`（6 大错因计数、正确率、提示依赖度、薄弱数、3~6 个可解释 `learnerTags`）；AiTutorDrawer 接入 QuizMe，提交答案前可用“提示我 / 引导我”，`usedHint` 独立 0.85 系数，限 6 轮，带离线拆解兜底。
+- 模块 D 6 大错因分类 + 针对错误再练一道：新增 `src/lib/errorTypes.ts`（concept_gap / formula_error / strategy_missing / calculation_error / reading_error / prerequisite_gap）；答错后展示错因下拉，学生可手改确认（`errorTypeConfirmed`）；错题本与“考考我”均支持“针对这个错误再练一道”（`followup=1&errorType=`）并联动掌握度。
+- 模块 E 间隔复习 + 灵活课表 + 成长反馈：间隔复习优先 0 额度复用历史题；灵活课表支持考试倒计时（按考试日自动推算总天数）、按星期分配每日时长（填 0 = 休息）、15 分钟快刷模式、未完任务顺延（`rolloverUnfinishedTasks`）；课堂讲义直出 3 题；新增 `src/lib/growth.ts` 真实正向成长反馈（本周答对 / 本周新掌握 / 连续打卡 + 正向 chips）。
+
+### 13.3 修复的真实缺陷（本会话闭环）
+- 类型层 8 处字段不匹配（交接摘要误报 tsc 已通过，实际重跑 `tsc -b` 报 8 error，已全部修复）：`growth.ts` 误用 `node.lastActivityAt`（应为 `lastPracticedAt`）；`KnowledgeMap.tsx` 节点无 `chapterTitle` 字段（改用章节映射）与 `masteryLevel` 可空作索引（补 `?? 'unassessed'`）；`DailyPlan.tsx` 传 `undefined` 给需 `null` 的 `resolveLearnedKnowledgeIds`；`Mistakes.tsx` 本地 analysis 状态类型缺 `errorType`；`QuizMe.tsx` 误读 `profile.tags`（应为 `learnerTags`）。
+- AI 排课分支漏写字段：`generateStudyPlan` 的 AI 成功分支（DeepSeek / 公共免费通道）返回的 plan 未携带 `examDate` / `weeklyMinutes` / `startDate`，导致设置考试日期并重新生成后倒计时不显示；已镜像本地排课路径补齐，浏览器实测“距考试还有 10 天”正常出现。
+- `AppContext` 中 `updateMistakeErrorType` 已声明但未注入 context value（运行时 Mistakes 页会崩溃），已补入 value 与依赖。
+- oxlint：V1.1 基线 0 warning，V1.2 初始引入 8 个 warning 已全部清零（含 `border-line` 非项目 token → 改 `border-border`、effect 内 setState、冗余依赖等）。
+
+### 13.4 构建、Lint 与拆包（零容忍项）
+- `tsc -b`：退出码 0，0 error。
+- `oxlint`：`Found 0 warnings and 0 errors`（54 文件，116 规则）。
+- `vite build`：成功，无 >500 kB chunk 告警。主要 chunk：`index` 367.30 kB / gzip 108.61 kB、`vendor-katex` 259.03 kB、`vendor-react` 247.46 kB、`vendor-supabase` 212.94 kB、`vendor-icons` 27.83 kB。
+
+### 13.5 浏览器冒烟实测（游客模式，无 Key）
+- `/overview`：“个人知识掌握地图”与“最近成长”卡均渲染；点击知识节点（如“函数的概念与性质”）弹出详情抽屉，显示掌握分与证据条数；点“针对这个知识点专项练习”成功跳转 `/quiz`。控制台无错误。
+- `/quiz`：金融学出题后，提交前“提示我 / 引导我”按钮可见；提交错误答案后出现 6 类错因下拉与“针对这个错误再练一道”按钮；点开引导抽屉显示“AI 老师一对一引导 第 1 / 6 轮”并离线兜底回复，无崩溃。
+- `/plan`：点“调整参数重新排课”展开表单，可见考试日期 input、“15 分钟快刷模式”复选框、可折叠“按星期分配每日时长”（勾选后出现周一~周日分钟输入）；设置考试日期后辅助文案出现，重新生成课表后头部显示“距考试还有 10 天”；成长条显示“本周答对 / 本周新掌握 / 连续打卡”。全部通过。
+
+### 13.6 合规核对与未做事项
+- 全仓复扫：0 直角引号（「」『』）、0 硬编码 API Key（`sk-` 模式 0 匹配）、未引入 `pdfjs-dist`、未修改 `docs/supabase_schema.sql`。
+- 未做（严守范围）：V1.2.1 全部功能（AI 争议纠错按钮 UI、`docs/supabase_schema.sql`、独立 7 天示例档案重塑）、全局深色模式、Windows `.exe` 重打。V1.2 未新增任何第三方 npm 依赖。
+- `release/` 仍不参与 Git 提交。
+
+### 13.7 变更文件清单
+
+| 类型 | 文件 |
+| --- | --- |
+| 新增 | `src/lib/growth.ts`、`src/lib/errorTypes.ts`、`src/lib/learnerProfile.ts`、`src/components/KnowledgeMap.tsx` |
+| 修改（类型 / 数据） | `src/types/study.ts`、`src/lib/diagnostic.ts`、`src/lib/mastery.ts`、`src/lib/planner.ts`、`src/lib/storage.ts`、`src/data/demo.ts`、`src/data/module5Demo.ts` |
+| 修改（状态 / 服务） | `src/store/appContext.ts`、`src/store/AppContext.tsx`、`src/services/aiClient.ts` |
+| 修改（页面 / 组件） | `src/pages/Overview.tsx`、`src/pages/SubjectDiagnostic.tsx`、`src/pages/QuizMe.tsx`、`src/pages/Mistakes.tsx`、`src/pages/DailyPlan.tsx`、`src/pages/Settings.tsx`、`src/components/AiTutorDrawer.tsx` |
+| 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md`、`README.md` |
+
 

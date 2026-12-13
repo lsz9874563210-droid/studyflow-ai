@@ -17,6 +17,7 @@ import type {
   AttemptRecord,
   DiagnosticResult,
   EnglishDirection,
+  ErrorType,
   GradeLevel,
   KnowledgeNode,
   LearningProgress,
@@ -72,6 +73,11 @@ export interface AppContextValue {
     subjectId: SubjectId,
     direction: EnglishDirection | undefined,
     taskId: string,
+  ) => void
+  patchStudyPlan: (
+    subjectId: SubjectId,
+    direction: EnglishDirection | undefined,
+    patch: Partial<StudyPlan>,
   ) => void
 
   /* ---------- 五态掌握度与幂等计分 ---------- */
@@ -139,6 +145,11 @@ export interface AppContextValue {
     options?: { skipPenalty?: boolean },
   ) => Promise<void>
   updateMistakeStatus: (mistakeId: string, status: MistakeReviewStatus) => void
+  updateMistakeErrorType: (
+    mistakeId: string,
+    errorType: ErrorType,
+    confirmed?: boolean,
+  ) => void
   deleteMistakeRecord: (mistakeId: string) => Promise<void>
   getLectureNotes: (subjectId?: SubjectId, direction?: EnglishDirection) => LectureNote[]
   addLectureNote: (note: LectureNote) => void

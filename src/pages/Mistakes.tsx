@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   BookOpen,
@@ -32,11 +33,13 @@ import {
 } from '@/types/study'
 import type {
   EnglishDirection,
+  ErrorType,
   LectureNote,
   MistakeRecord,
   MistakeReviewStatus,
   SubjectId,
 } from '@/types/study'
+import { ERROR_TYPES, errorTypeLabel, normalizeErrorType } from '@/lib/errorTypes'
 
 const STATUS_LABEL: Record<MistakeReviewStatus, string> = {
   pending: '待复盘',
@@ -60,11 +63,13 @@ export function Mistakes() {
     getMistakes,
     addMistakeRecord,
     updateMistakeStatus,
+    updateMistakeErrorType,
     deleteMistakeRecord,
     getLectureNotes,
     addLectureNote,
     deleteLectureNote,
   } = useApp()
+  const navigate = useNavigate()
 
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
   const [direction, setDirection] = useState<EnglishDirection>('cet4')
@@ -108,6 +113,7 @@ export function Mistakes() {
     isDemo: boolean
     isPublic?: boolean
     fallbackReason?: string
+    errorType?: ErrorType
   } | null>(null)
   const [selectedKnowledgeIds, setSelectedKnowledgeIds] = useState<string[]>([])
   const [mistakeError, setMistakeError] = useState<string | null>(null)
@@ -254,6 +260,8 @@ export function Mistakes() {
         errorDiagnosis: analysis.errorDiagnosis,
         standardSolution: analysis.standardSolution,
         knowledgeIds: selectedKnowledgeIds,
+        errorType: normalizeErrorType(analysis.errorType) ?? undefined,
+        errorTypeConfirmed: false,
         isDemo: analysis.isDemo,
         reviewStatus: 'pending',
         userNote: userNote.trim() || undefined,
@@ -809,6 +817,48 @@ export function Mistakes() {
                       {record.userNote && (
                         <p className="mt-1 text-xs text-text-subtle">我的卡壳点：{record.userNote}</p>
                       )}
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1 text-xs text-text-muted">
+                          错因：
+                          <select
+                            className="rounded-md border border-border bg-white px-1.5 py-1 text-xs"
+                            value={normalizeErrorType(record.errorType) ?? ERROR_TYPES[0]}
+                            onChange={(event) =>
+                              updateMistakeErrorType(
+                                record.id,
+                                event.target.value as ErrorType,
+                                true,
+                              )
+                            }
+                          >
+                            {ERROR_TYPES.map((t) => (
+                              <option key={t} value={t}>
+                                {errorTypeLabel(t)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {record.errorTypeConfirmed ? (
+                          <span className="chip bg-success-soft text-success">学生已确认</span>
+                        ) : record.errorType ? (
+                          <span className="chip bg-info-soft text-info">AI 建议，可点选修改确认</span>
+                        ) : (
+                          <span className="chip bg-surface-2 text-text-subtle">请选择错因确认</span>
+                        )}
+                        {record.knowledgeIds[0] && (
+                          <button
+                            type="button"
+                            className="btn-secondary px-2.5 py-1 text-xs"
+                            onClick={() =>
+                              navigate(
+                                `/quiz?subject=${subject}&followup=1&target=${record.knowledgeIds[0]}&errorType=${normalizeErrorType(record.errorType) ?? ERROR_TYPES[0]}${effDirection ? `&direction=${effDirection}` : ''}`,
+                              )
+                            }
+                          >
+                            <Wand2 size={12} /> 针对这个错误再练一道
+                          </button>
+                        )}
+                      </div>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {(['pending', 'reviewing', 'mastered'] as MistakeReviewStatus[]).map(
                           (status) => (
@@ -1075,7 +1125,10 @@ export function Mistakes() {
               </p>
             ) : (
               <ul className="mt-2 divide-y divide-border">
-                {notes.map((note) => (
+                {notes.map((note) => {
+                  const lectureIds =
+                    chapters.find((c) => c.id === note.chapterId)?.knowledge.map((k) => k.id) ?? []
+                  return (
                   <li key={note.id} className="flex items-start gap-3 py-2.5">
                     <button
                       type="button"
@@ -1107,6 +1160,20 @@ export function Mistakes() {
                     </button>
                     <button
                       type="button"
+                      className="btn-ghost shrink-0 p-1.5 text-accent disabled:opacity-40"
+                      disabled={lectureIds.length === 0}
+                      aria-label="就这些知识点出 3 题"
+                      title={lectureIds.length === 0 ? '该笔记未关联章节，暂不可出题' : '就这些知识点出 3 题'}
+                      onClick={() =>
+                        navigate(
+                          `/quiz?subject=${note.subjectId}&targets=${lectureIds.join(',')}${note.direction ? `&direction=${note.direction}` : ''}`,
+                        )
+                      }
+                    >
+                      <Wand2 size={15} />
+                    </button>
+                    <button
+                      type="button"
                       className="btn-ghost shrink-0 p-1.5 text-danger"
                       aria-label="删除该课堂总结"
                       onClick={() => deleteLectureNote(note.id)}
@@ -1114,7 +1181,8 @@ export function Mistakes() {
                       <Trash2 size={15} />
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>

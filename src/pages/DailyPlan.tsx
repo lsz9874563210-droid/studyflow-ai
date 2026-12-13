@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -18,7 +18,10 @@ import {
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { generateStudyPlan } from '@/services/aiClient'
 import { useApp } from '@/store/appContext'
+import { examCountdownDays, rolloverUnfinishedTasks } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
+import { resolveLearnedKnowledgeIds } from '@/lib/diagnostic'
+import { computeGrowthSummary } from '@/lib/growth'
 import {
   ENGLISH_DIRECTION_LABELS,
   GOAL_LABELS,
@@ -59,9 +62,12 @@ export function DailyPlan() {
     activeAccount,
     getProgress,
     getKnowledgeNodes,
+    getAttempts,
+    getMistakes,
     getLatestDiagnostic,
     getStudyPlan,
     saveStudyPlan,
+    patchStudyPlan,
     toggleStudyTask,
   } = useApp()
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
@@ -69,6 +75,12 @@ export function DailyPlan() {
   const [totalDays, setTotalDays] = useState(7)
   const [dailyMinutes, setDailyMinutes] = useState(60)
   const [goal, setGoal] = useState<GoalLevel>('proficient')
+  const [examDate, setExamDate] = useState('')
+  const [fastMode, setFastMode] = useState(false)
+  const [weeklyMinutes, setWeeklyMinutes] = useState<
+    [number, number, number, number, number, number, number]
+  >([60, 60, 60, 60, 60, 30, 30])
+  const [showWeekly, setShowWeekly] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [filter, setFilter] = useState<PlanFilter>('all')
   const [loading, setLoading] = useState(false)
@@ -87,10 +99,35 @@ export function DailyPlan() {
   const weakNodes = nodes
     .filter((node) => node.isLearned && (node.masteryLevel ?? 'unassessed') === 'weak')
     .sort((a, b) => a.masteryScore - b.masteryScore)
-  const unlearnedChapters = currentChapter
-    ? chapters.filter((chapter) => chapter.order > currentChapter.order)
-    : chapters
+  // V1.2：按精确到知识点的已学范围推导未学章节，排课与摸底不超纲
+  const learnedIds = useMemo(
+    () => new Set(resolveLearnedKnowledgeIds(subject, effDirection, progress ?? null)),
+    [subject, effDirection, progress],
+  )
+  const unlearnedChapters = chapters.filter((chapter) =>
+    chapter.knowledge.some((k) => !learnedIds.has(k.id)),
+  )
   const displayGrade = latest?.survey.grade ?? activeAccount.grade
+  const countdown = plan ? examCountdownDays(plan) : null
+  const growth = useMemo(
+    () =>
+      computeGrowthSummary({
+        attempts: getAttempts(subject, effDirection),
+        mistakes: getMistakes(subject, effDirection),
+        nodes,
+        plan,
+      }),
+    [getAttempts, getMistakes, subject, effDirection, nodes, plan],
+  )
+
+  // 未完任务顺延：加载课表时，把今天之前仍未完成的任务自动挪到今天
+  useEffect(() => {
+    if (!plan) return
+    const rolled = rolloverUnfinishedTasks(plan)
+    if (rolled !== plan) {
+      patchStudyPlan(subject, effDirection, { tasks: rolled.tasks })
+    }
+  }, [plan, subject, effDirection, patchStudyPlan])
 
   const completedCount = plan?.tasks.filter((task) => task.completed).length ?? 0
   const totalTaskCount = plan?.tasks.length ?? 0
@@ -116,6 +153,10 @@ export function DailyPlan() {
       learnedWeakNodes: weakNodes,
       unlearnedChapters,
       allChapters: chapters,
+      examDate: examDate || undefined,
+      weeklyMinutes: showWeekly ? weeklyMinutes : undefined,
+      fastMode,
+      startDate: new Date().toISOString(),
     }
     try {
       const { plan: nextPlan, fallbackReason } = await generateStudyPlan(
@@ -259,7 +300,7 @@ export function DailyPlan() {
             <div className="font-medium">AI 排课未成功，已回退本地智能排课</div>
             <div className="mt-0.5 text-xs opacity-90">{planFallbackReason}</div>
             <div className="mt-0.5 text-xs opacity-90">
-              请到“设置与模型配置”测试连通性，确认 Base URL、API Key 与账户余额后重新生成；也可直接使用下方本地智能课表。
+              请到“AI 服务设置”测试连通性，确认 AI 服务可用与账户余额后重新生成；也可直接使用下方本地智能课表。
             </div>
           </div>
         </div>
@@ -364,11 +405,119 @@ export function DailyPlan() {
             </div>
           </ParameterGroup>
 
+          <ParameterGroup label="考试倒计时（可选）">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                aria-label="考试日期"
+                type="date"
+                className="input w-auto"
+                value={examDate}
+                onChange={(event) => setExamDate(event.target.value)}
+              />
+              <label className="inline-flex items-center gap-2 text-sm text-text-muted">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-accent"
+                  checked={fastMode}
+                  onChange={(event) => setFastMode(event.target.checked)}
+                />
+                15 分钟快刷模式（每天只安排 15 分钟轻量任务）
+              </label>
+            </div>
+            {examDate && (
+              <p className="mt-1 text-xs text-text-subtle">
+                将按今天到考试日的天数自动设定总天数，生成带倒计时的课表。
+              </p>
+            )}
+          </ParameterGroup>
+
+          <ParameterGroup label="按星期分配每日时长（可选）">
+            <label className="inline-flex items-center gap-2 text-sm text-text-muted">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-accent"
+                checked={showWeekly}
+                onChange={(event) => setShowWeekly(event.target.checked)}
+              />
+              启用按星期分配（不启用则统一使用上方每日时长，填 0 表示当天休息）
+            </label>
+            {showWeekly && (
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                {['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map((label, index) => (
+                  <label key={label} className="flex flex-col gap-1 text-xs text-text-muted">
+                    {label}
+                    <input
+                      type="number"
+                      min={0}
+                      max={240}
+                      className="input"
+                      value={weeklyMinutes[index]}
+                      onChange={(event) =>
+                        setWeeklyMinutes((prev) => {
+                          const next = [...prev] as [
+                            number,
+                            number,
+                            number,
+                            number,
+                            number,
+                            number,
+                            number,
+                          ]
+                          next[index] = Math.min(240, Math.max(0, Number(event.target.value) || 0))
+                          return next
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+          </ParameterGroup>
+
           {generationError && <p className="text-sm text-danger">{generationError}</p>}
           <button type="button" className="btn-primary w-full sm:w-auto" disabled={loading} onClick={handleGenerate}>
             {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
             {loading ? '正在生成专属课表…' : plan ? '按新参数重新生成课表' : '生成专属每日课表'}
           </button>
+        </section>
+      )}
+
+      {plan && (
+        <section className="card">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            {countdown !== null && (
+              <div className="flex items-center gap-2">
+                <CalendarDays size={16} className="text-accent" />
+                <span className="text-sm text-text-muted">
+                  距考试还有{' '}
+                  <span className={`text-lg font-semibold ${countdown <= 3 ? 'text-danger' : 'text-text'}`}>
+                    {countdown}
+                  </span>{' '}
+                  天
+                </span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text-muted">
+              <span>
+                本周答对 <b className="text-text">{growth.weekCorrect}</b> 题
+              </span>
+              <span>
+                本周新掌握 <b className="text-text">{growth.newlyMastered}</b> 个知识点
+              </span>
+              <span>
+                连续打卡 <b className="text-text">{growth.streakDays}</b> 天
+              </span>
+            </div>
+          </div>
+          {growth.highlights.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {growth.highlights.map((highlight) => (
+                <span key={highlight} className="chip bg-success-soft text-success">
+                  {highlight}
+                </span>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

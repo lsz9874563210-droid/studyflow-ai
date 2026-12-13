@@ -787,6 +787,7 @@ function genericGrading(question: QuizQuestion, subjectLabel: string): Handwriti
     ],
     errorSummary: `逐行审阅发现 1 处关键失误与 1 处待完善步骤，建议对照标准推导重做一遍，并重点检查${question.knowledgeName}的相关细节。`,
     standardSolution: question.explanation || question.referenceAnswer,
+    errorType: 'calculation_error',
     isDemo: true,
   }
 }
@@ -812,6 +813,7 @@ export function getDemoHandwritingGrade(
     recognizedSteps: seed.grading.steps,
     errorSummary: seed.grading.errorSummary,
     standardSolution: seed.explanation,
+    errorType: seed.grading.isCorrect ? undefined : 'strategy_missing',
     isDemo: true,
   }
 }

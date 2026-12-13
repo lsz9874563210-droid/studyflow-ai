@@ -102,7 +102,7 @@ VITE_SUPABASE_ANON_KEY=
 ```
 
 2. 在 Supabase 控制台的 SQL Editor 执行 `docs/supabase_schema.sql`，创建 `public.user_study_snapshots` 单表快照与 RLS 策略。
-3. 也可不改环境变量，直接在设置页云端卡片的「高级选项：切换自定义 Supabase 服务器」中填写 Project URL 与 Anon Key（仅保存在本机，可随时恢复内置官方服务）。
+3. 也可不改环境变量，直接在设置页云端卡片的“高级选项：切换自定义 Supabase 服务器”中填写 Project URL 与 Anon Key（仅保存在本机，可随时恢复内置官方服务）。
 4. 未配置任何云端服务时，全站零报错降级为仅本地模式，游客模式与全部功能不受影响。
 
 ---

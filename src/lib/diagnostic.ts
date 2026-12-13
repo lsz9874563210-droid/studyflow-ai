@@ -17,6 +17,7 @@ import type {
   GoalLevel,
   GradeLevel,
   KnowledgeNode,
+  LearningProgress,
   SubjectId,
 } from '@/types/study'
 import { recomputeKnowledgeNodes } from '@/lib/mastery'
@@ -41,28 +42,57 @@ export interface DiagnosticQuizParams {
 /* ===================== 已学节点基线 ===================== */
 
 /**
+ * 解析某学科（子方向）的精确已学知识点 id 列表：
+ * - 若 progress.learnedKnowledgeIds 存在且非空，直接以它为准（V1.2 精确进度）；
+ * - 否则按旧 progress.currentChapterId 展开该章及之前所有知识点 id（旧账号 / 旧快照 100% 兼容）。
+ */
+export function resolveLearnedKnowledgeIds(
+  subjectId: SubjectId,
+  direction: EnglishDirection | undefined,
+  progress: LearningProgress | null,
+): string[] {
+  if (progress?.learnedKnowledgeIds && progress.learnedKnowledgeIds.length > 0) {
+    return progress.learnedKnowledgeIds
+  }
+  const chapters = getChapters(subjectId, direction)
+  const current = chapters.find((chapter) => chapter.id === progress?.currentChapterId)
+  const learnedOrder = current ? current.order : 0
+  return chapters
+    .filter((chapter) => chapter.order <= learnedOrder)
+    .flatMap((chapter) => chapter.knowledge.map((knowledge) => knowledge.id))
+}
+
+/**
  * 依据已学进度构造该学科（子方向）完整节点基线：
- * 当前章节及之前 isLearned = true，之后 isLearned = false，全部无证据（待测评）。
+ * - 传入 learnedKnowledgeIds 时按精确列表标记 isLearned（V1.2）；
+ * - 否则按 currentChapterId 展开当前章及之前（兼容旧数据）。
+ * 全部无证据（待测评），摸底提交后由 attempts 派生掌握度。
  */
 export function buildLearnedBaseNodes(
   subjectId: SubjectId,
   direction: EnglishDirection | undefined,
   currentChapterId: string | null,
+  learnedKnowledgeIds?: string[],
 ): KnowledgeNode[] {
   const chapters = getChapters(subjectId, direction)
   const current = chapters.find((chapter) => chapter.id === currentChapterId)
   const learnedOrder = current ? current.order : 0
+  const learnedSet =
+    learnedKnowledgeIds && learnedKnowledgeIds.length > 0 ? new Set(learnedKnowledgeIds) : null
   return chapters.flatMap((chapter) =>
-    chapter.knowledge.map((knowledge) => ({
-      ...knowledge,
-      isLearned: chapter.order <= learnedOrder,
-      masteryScore: 0,
-      isWeak: false,
-      masteryLevel: 'unassessed' as const,
-      evidenceCount: 0,
-      masteryBasis: chapter.order <= learnedOrder ? '尚无有效作答' : undefined,
-      reviewUrgency: 'normal' as const,
-    })),
+    chapter.knowledge.map((knowledge) => {
+      const isLearned = learnedSet ? learnedSet.has(knowledge.id) : chapter.order <= learnedOrder
+      return {
+        ...knowledge,
+        isLearned,
+        masteryScore: 0,
+        isWeak: false,
+        masteryLevel: 'unassessed' as const,
+        evidenceCount: 0,
+        masteryBasis: isLearned ? '尚无有效作答' : undefined,
+        reviewUrgency: 'normal' as const,
+      }
+    }),
   )
 }
 
@@ -72,6 +102,8 @@ export interface BuildMasteryArgs {
   subjectId: SubjectId
   direction?: EnglishDirection
   currentChapterId: string | null
+  /** V1.2 精确已学知识点列表（优先于 currentChapterId 展开） */
+  learnedKnowledgeIds?: string[]
   questions: DiagnosticQuestion[]
   now: string
   diagnosticId: string
@@ -88,8 +120,14 @@ export interface MasteryBuildResult {
  * - 其余已学知识点保持已学待测，绝不按整体正确率估算分数。
  */
 export function buildMasteryFromDiagnostic(args: BuildMasteryArgs): MasteryBuildResult {
-  const { subjectId, direction, currentChapterId, questions, now, diagnosticId } = args
-  const baseNodes = buildLearnedBaseNodes(subjectId, direction, currentChapterId)
+  const { subjectId, direction, currentChapterId, learnedKnowledgeIds, questions, now, diagnosticId } =
+    args
+  const baseNodes = buildLearnedBaseNodes(
+    subjectId,
+    direction,
+    currentChapterId,
+    learnedKnowledgeIds,
+  )
 
   const attempts: AttemptRecord[] = questions.map((question, index) => ({
     attemptId: `diag_${diagnosticId}_${question.id || index}`,

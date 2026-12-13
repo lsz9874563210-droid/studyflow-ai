@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookmarkPlus,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Keyboard,
+  Lightbulb,
   Loader2,
   Maximize2,
   Minimize2,
@@ -24,6 +26,7 @@ import {
 } from 'lucide-react'
 import { MathText } from '@/components/Math'
 import { HandwritingPad, type HandwritingPadHandle } from '@/components/HandwritingPad'
+import { AiTutorDrawer } from '@/components/AiTutorDrawer'
 import { CURRICULUM_LIST, getAllKnowledge, getChapters } from '@/data/curriculum'
 import { genId } from '@/data/defaults'
 import { isVisionForcedDemo, useAiRunSource } from '@/lib/publicQuota'
@@ -33,9 +36,13 @@ import { getMediaImage, saveMediaImage } from '@/lib/mediaDb'
 import type { QuizQuestionDraftState } from '@/lib/storage'
 import { subjectKeyOf } from '@/lib/storage'
 import {
+  generateTargetedFollowUpQuestion,
   gradeHandwritingAnswer,
   gradeTextSubjectiveAnswer,
+  type TargetedFollowUpParams,
 } from '@/services/aiClient'
+import { buildLearnerProfile } from '@/lib/learnerProfile'
+import { ERROR_TYPES, errorTypeLabel, normalizeErrorType } from '@/lib/errorTypes'
 import { useApp } from '@/store/appContext'
 import {
   ENGLISH_DIRECTION_LABELS,
@@ -49,6 +56,7 @@ import {
 } from '@/types/study'
 import type {
   EnglishDirection,
+  ErrorType,
   HandwritingGradeResult,
   KnowledgeNode,
   MasteryLevel,
@@ -101,6 +109,10 @@ interface QuestionCardProps {
   onGradeSubjective: (question: QuizQuestion) => void
   onToggleHint: (questionId: string) => void
   onSaveMistake: (question: QuizQuestion) => void
+  /** 打开 AI 老师引导抽屉；postSubmit=false 为提交前提示/引导，true 为提交后讲解 */
+  onOpenTutor: (question: QuizQuestion, postSubmit: boolean) => void
+  /** 针对某个错因再练一道 */
+  onFollowUp: (question: QuizQuestion, errorType: ErrorType) => void
 }
 
 function QuestionCard({
@@ -118,8 +130,18 @@ function QuestionCard({
   onGradeSubjective,
   onToggleHint,
   onSaveMistake,
+  onOpenTutor,
+  onFollowUp,
 }: QuestionCardProps) {
   const grade = state.grade
+  const aiErrorType =
+    question.type === 'subjective' ? normalizeErrorType(grade?.errorType) : undefined
+  const [pickedErrorType, setPickedErrorType] = useState<ErrorType | undefined>(aiErrorType)
+  const effectiveErrorType = pickedErrorType ?? aiErrorType ?? ERROR_TYPES[0]
+  const isWrong =
+    question.type === 'choice'
+      ? Boolean(state.graded && !state.correct)
+      : Boolean(grade && !grade.isCorrect)
   return (
     <section id={`quiz-q-${index}`} className="card space-y-4 scroll-mt-20">
       <div className="flex flex-wrap items-center gap-2">
@@ -177,13 +199,22 @@ function QuestionCard({
           </div>
 
           {!state.graded ? (
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() => onCheckChoice(question)}
-            >
-              <Check size={15} /> 提交并核对答案
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => onCheckChoice(question)}
+              >
+                <Check size={15} /> 提交并核对答案
+              </button>
+              <button
+                type="button"
+                className="btn-secondary px-3 py-1.5 text-xs"
+                onClick={() => onOpenTutor(question, false)}
+              >
+                <Lightbulb size={13} /> 提示我 / 引导我
+              </button>
+            </div>
           ) : (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -216,6 +247,40 @@ function QuestionCard({
                   解析（正确答案 {optionLabel(Number(question.referenceAnswer))}）
                 </div>
                 <MathText text={question.explanation} />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                  onClick={() => onOpenTutor(question, true)}
+                >
+                  <BookOpen size={13} /> 讲给我听（AI 老师完整讲解）
+                </button>
+                {!state.correct && (
+                  <>
+                    <label className="inline-flex items-center gap-1 text-xs text-text-muted">
+                      错因：
+                      <select
+                        className="rounded-md border border-border bg-white px-1.5 py-1 text-xs"
+                        value={effectiveErrorType}
+                        onChange={(e) => setPickedErrorType(e.target.value as ErrorType)}
+                      >
+                        {ERROR_TYPES.map((t) => (
+                          <option key={t} value={t}>
+                            {errorTypeLabel(t)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1.5 text-xs"
+                      onClick={() => onFollowUp(question, effectiveErrorType)}
+                    >
+                      <RefreshCw size={13} /> 针对这个错误再练一道
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -255,6 +320,15 @@ function QuestionCard({
               >
                 {state.hintUsed ? '已查看解题提示' : '查看解题提示'}
                 {state.hintUsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
+            )}
+            {!grade && (
+              <button
+                type="button"
+                onClick={() => onOpenTutor(question, false)}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-white px-2 py-1 text-xs text-text-muted hover:bg-surface-2"
+              >
+                <Lightbulb size={12} /> 提示我 / 引导我
               </button>
             )}
           </div>
@@ -400,6 +474,41 @@ function QuestionCard({
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                  onClick={() => onOpenTutor(question, true)}
+                >
+                  <BookOpen size={13} /> 讲给我听（AI 老师完整讲解）
+                </button>
+                {isWrong && (
+                  <>
+                    <label className="inline-flex items-center gap-1 text-xs text-text-muted">
+                      错因（可手改确认）：
+                      <select
+                        className="rounded-md border border-border bg-white px-1.5 py-1 text-xs"
+                        value={effectiveErrorType}
+                        onChange={(e) => setPickedErrorType(e.target.value as ErrorType)}
+                      >
+                        {ERROR_TYPES.map((t) => (
+                          <option key={t} value={t}>
+                            {errorTypeLabel(t)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-secondary px-3 py-1.5 text-xs"
+                      onClick={() => onFollowUp(question, effectiveErrorType)}
+                    >
+                      <RefreshCw size={13} /> 针对这个错误再练一道
+                    </button>
+                  </>
+                )}
+              </div>
+
               {grade.isDemo && (
                 <p className="text-xs leading-relaxed text-text-subtle">
                   当前使用演示批改（示例数据），在设置页填入 AI 图片识别服务 Key 后会自动切换为真实批改。
@@ -413,7 +522,7 @@ function QuestionCard({
                     <div className="font-medium">实时批改未成功，已回退演示批改</div>
                     <div className="mt-0.5 text-xs opacity-90">{grade.fallbackReason}</div>
                     <div className="mt-0.5 text-xs opacity-90">
-                      请到设置页确认已填 Key、未勾选强制演示模式，并测试连通性。
+                      请到设置页确认已启用个人 AI 服务、未勾选强制演示模式，并测试连通性。
                     </div>
                   </div>
                 </div>
@@ -450,6 +559,8 @@ export function QuizMe() {
   const {
     activeAccount,
     getKnowledgeNodes,
+    getAttempts,
+    getMistakes,
     getLatestDiagnostic,
     recordAttempt,
     addMistakeRecord,
@@ -497,6 +608,11 @@ export function QuizMe() {
   const [historyView, setHistoryView] = useState<QuizHistoryRecord | null>(null)
   const [paperMode, setPaperMode] = useState<'white' | 'paper'>('white')
   const padRefs = useRef<Record<string, HandwritingPadHandle | null>>({})
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [tutor, setTutor] = useState<{ question: QuizQuestion; postSubmit: boolean } | null>(null)
+  const [tutorSession, setTutorSession] = useState(0)
+  const [followUpLoading, setFollowUpLoading] = useState(false)
+  const autoLaunchRef = useRef<string | null>(null)
 
   const effDirection = subject === 'english' ? direction : undefined
   const chapters = useMemo(() => getChapters(subject, effDirection), [subject, effDirection])
@@ -505,6 +621,13 @@ export function QuizMe() {
   const pendingJob = getPendingJob('quiz', subject, effDirection)
   const generating = pendingJob?.status === 'running'
   const historyList = getQuizHistory(subject, effDirection)
+  const learnerTags = useMemo(() => {
+    return buildLearnerProfile({
+      attempts: getAttempts(subject, effDirection),
+      mistakes: getMistakes(subject, effDirection),
+      nodes: knowledgeNodes,
+    }).learnerTags
+  }, [getAttempts, getMistakes, subject, effDirection, knowledgeNodes])
 
   const displayGrade =
     getLatestDiagnostic(subject, effDirection)?.survey.grade ?? activeAccount.grade
@@ -891,6 +1014,7 @@ export function QuizMe() {
         difficulty: question.difficulty,
         correct: grade.isCorrect,
         usedHint: state.hintUsed === true,
+        errorType: !grade.isCorrect ? normalizeErrorType(grade.errorType) ?? undefined : undefined,
         source: 'quiz',
         createdAt: new Date().toISOString(),
       })
@@ -924,6 +1048,8 @@ export function QuizMe() {
           : (state.grade?.errorSummary ?? question.explanation),
       standardSolution: state.grade?.standardSolution ?? question.explanation,
       knowledgeIds: [question.knowledgeId],
+      errorType: state.grade ? normalizeErrorType(state.grade.errorType) ?? undefined : undefined,
+      errorTypeConfirmed: false,
       isDemo: true,
       reviewStatus: 'pending',
       createdAt: new Date().toISOString(),
@@ -945,6 +1071,171 @@ export function QuizMe() {
       document
         .getElementById(`quiz-q-${clamped}`)
         ?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    })
+  }
+
+  /** 在课程大纲中定位某个知识点（用于 URL 带参的专项练习 / 变式再练） */
+  function findKnowledgeTarget(
+    subj: SubjectId,
+    dir: EnglishDirection | undefined,
+    knowledgeId: string,
+  ): QuizTarget | null {
+    for (const chapter of getChapters(subj, dir)) {
+      const node = chapter.knowledge.find((k) => k.id === knowledgeId)
+      if (node) {
+        return {
+          id: node.id,
+          name: node.name,
+          chapterId: chapter.id,
+          chapterTitle: chapter.title,
+        }
+      }
+    }
+    return null
+  }
+
+  /** 发起一次指定知识点的练习：followUp=true 时只出 1 道针对错因的变式题（0~1 次额度） */
+  async function launchTargetedQuiz(opts: {
+    subjectId: SubjectId
+    direction?: EnglishDirection
+    targetIds: string[]
+    followUp?: boolean
+    errorType?: ErrorType
+    originalStem?: string
+  }) {
+    const { subjectId: subj, direction: dir, targetIds, followUp, errorType, originalStem } = opts
+    const targets = targetIds
+      .map((id) => findKnowledgeTarget(subj, dir, id))
+      .filter((t): t is QuizTarget => Boolean(t))
+    if (targets.length === 0) {
+      setError('未找到指定知识点，无法发起专项练习。')
+      return
+    }
+    const target = targets[0]
+    // 同步页面学科 / 方向到本次练习（放在普通函数中，避免在 effect 内同步 setState）
+    if (subj !== subject) setSubject(subj)
+    if (subj === 'english' && dir && dir !== direction) setDirection(dir)
+    const grade = getLatestDiagnostic(subj, dir)?.survey.grade ?? activeAccount.grade
+    const gradeLabel = GRADE_LABELS[grade]
+    resetLocalNotice()
+    setConfigOpen(false)
+    if (followUp) {
+      setFollowUpLoading(true)
+      try {
+        const params: TargetedFollowUpParams = {
+          gradeLabel,
+          subjectId: subj,
+          subjectLabel: SUBJECT_LABELS[subj],
+          direction: dir,
+          directionLabel: dir ? ENGLISH_DIRECTION_LABELS[dir] : undefined,
+          node: target,
+          errorType: errorType ?? ERROR_TYPES[0],
+          originalStem: originalStem ?? '针对该知识点与错因的变式练习',
+          difficulty: 'intermediate',
+        }
+        const result = await generateTargetedFollowUpQuestion(params, activeAccount.aiConfig.deepseek)
+        if (!result.question) {
+          setError('未生成可用的变式题，请稍后重试。')
+          return
+        }
+        saveQuizDraft({
+          accountId: activeAccount.id,
+          subjectId: subj,
+          direction: dir,
+          config: {
+            mode: 'chapter',
+            difficulty: 'intermediate',
+            typePreset: 'subjective',
+            chapterId: target.chapterId,
+          },
+          questions: [result.question],
+          currentIndex: 0,
+          states: {},
+          attemptIds: {},
+          source: result.source,
+          notice:
+            result.source === 'demo'
+              ? '本次使用演示题库生成针对该错因的变式题，完成后掌握度会立即联动。'
+              : '已生成 1 道针对该错因的变式题。',
+          updatedAt: new Date().toISOString(),
+        })
+        setGradingIds({})
+        setRestoredImages({})
+        padRefs.current = {}
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '生成变式题失败，请稍后重试。')
+      } finally {
+        setFollowUpLoading(false)
+      }
+    } else {
+      await startAdaptiveQuiz({
+        params: {
+          gradeLabel,
+          subjectId: subj,
+          subjectLabel: SUBJECT_LABELS[subj],
+          direction: dir,
+          directionLabel: dir ? ENGLISH_DIRECTION_LABELS[dir] : undefined,
+          mode: 'chapter',
+          difficulty: 'intermediate',
+          typePreset: 'mixed',
+          targets,
+        },
+        chapterId: target.chapterId,
+      })
+    }
+  }
+
+  /** 从知识地图 / 错题本 / 课堂讲义带参进入时，自动切换学科并发起专项练习或变式再练 */
+  useEffect(() => {
+    const subj = searchParams.get('subject') as SubjectId | null
+    const targetIds = [
+      ...(searchParams.get('targets')?.split(',').map((s) => s.trim()).filter(Boolean) ?? []),
+      ...(searchParams.get('target') ? [searchParams.get('target') as string] : []),
+    ]
+    if (!subj || targetIds.length === 0) return
+    const key = [
+      subj,
+      searchParams.get('direction') ?? '',
+      targetIds.join(','),
+      searchParams.get('followup') ?? '0',
+      searchParams.get('errorType') ?? '',
+    ].join('|')
+    if (autoLaunchRef.current === key) return
+    autoLaunchRef.current = key
+    const dir =
+      subj === 'english'
+        ? (searchParams.get('direction') as EnglishDirection | null) ?? 'cet4'
+        : undefined
+    void launchTargetedQuiz({
+      subjectId: subj,
+      direction: dir,
+      targetIds,
+      followUp: searchParams.get('followup') === '1',
+      errorType: (searchParams.get('errorType') as ErrorType | null) ?? undefined,
+    })
+    setSearchParams({}, { replace: true })
+    // 仅在带参进入时触发；launchTargetedQuiz 内部已做幂等与学科切换，无需列入依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
+
+  function openTutor(question: QuizQuestion, postSubmit: boolean) {
+    setTutorSession((session) => session + 1)
+    setTutor({ question, postSubmit })
+  }
+  function closeTutor() {
+    setTutor(null)
+  }
+
+  async function followUp(question: QuizQuestion, errorType: ErrorType) {
+    if (followUpLoading) return
+    setQuizFocusMode(false)
+    await launchTargetedQuiz({
+      subjectId: subject,
+      direction: effDirection,
+      targetIds: [question.knowledgeId],
+      followUp: true,
+      errorType,
+      originalStem: question.stem,
     })
   }
 
@@ -975,6 +1266,8 @@ export function QuizMe() {
       onGradeSubjective={(target) => void gradeSubjective(target)}
       onToggleHint={toggleHint}
       onSaveMistake={(target) => void saveMistake(target)}
+      onOpenTutor={(target, postSubmit) => openTutor(target, postSubmit)}
+      onFollowUp={(target, errorType) => void followUp(target, errorType)}
     />
   )
 
@@ -1186,7 +1479,11 @@ export function QuizMe() {
             {draft?.source && (
               <span
                 className={`chip ${
-                  draft.source === 'demo' ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'
+                  draft.source === 'demo'
+                    ? 'bg-warning-soft text-warning'
+                    : draft.source === 'reuse'
+                      ? 'bg-info-soft text-info'
+                      : 'bg-success-soft text-success'
                 }`}
               >
                 <Sparkles size={12} />
@@ -1194,7 +1491,9 @@ export function QuizMe() {
                   ? 'AI 实时出题'
                   : draft.source === 'public'
                     ? '公共免费真 AI 出题'
-                    : '演示题库模式'}
+                    : draft.source === 'reuse'
+                      ? '复用历史题（0 额度）'
+                      : '演示题库模式'}
               </span>
             )}
             {draft?.source === 'demo' && (
@@ -1607,6 +1906,33 @@ export function QuizMe() {
             </div>
           </div>
         </div>
+      )}
+
+      {followUpLoading && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/20">
+          <div className="flex items-center gap-2 rounded-lg bg-white px-4 py-3 text-sm text-text shadow-md">
+            <Loader2 size={16} className="animate-spin" /> 正在生成针对该错因的变式题…
+          </div>
+        </div>
+      )}
+
+      {tutor && (
+        <AiTutorDrawer
+          key={`${tutor.question.id}:${tutor.postSubmit ? 'post' : 'pre'}:${tutorSession}`}
+          open
+          onClose={closeTutor}
+          question={tutor.question}
+          gradeLabel={GRADE_LABELS[displayGrade]}
+          subjectLabel={SUBJECT_LABELS[subject]}
+          subjectId={subject}
+          direction={effDirection}
+          directionLabel={effDirection ? ENGLISH_DIRECTION_LABELS[effDirection] : undefined}
+          learnerTags={learnerTags}
+          deepseekConfig={activeAccount.aiConfig.deepseek}
+          forceDemo={aiSource.textMode === 'demo'}
+          postSubmit={tutor.postSubmit}
+          onHintUsed={() => patchSubjective(tutor.question.id, { hintUsed: true })}
+        />
       )}
     </div>
   )

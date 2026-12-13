@@ -126,6 +126,18 @@ export const REVIEW_URGENCY_LABELS: Record<ReviewUrgency, string> = {
   urgent: '建议立即复习',
 }
 
+/**
+ * 6 大标准错因分类（学生可手改确认，AI 识错 / 针对性再练 / 画像统计共用同一枚举）。
+ * 配套中文名、短描述与教学策略见 src/lib/errorTypes.ts。
+ */
+export type ErrorType =
+  | 'concept_gap'
+  | 'formula_error'
+  | 'strategy_missing'
+  | 'calculation_error'
+  | 'reading_error'
+  | 'prerequisite_gap'
+
 /** 单次作答证据来源 */
 export type AttemptSource = 'diagnostic' | 'quiz' | 'mistake' | 'review'
 
@@ -142,8 +154,8 @@ export interface AttemptRecord {
   source: AttemptSource
   /** 预留给争议题撤分：计算时自动排除 disputed === true */
   disputed?: boolean
-  /** 预留给错因分类再练 */
-  errorType?: string
+  /** 6 大标准错因分类（AI 识别或学生手改确认） */
+  errorType?: ErrorType
   createdAt: string
 }
 
@@ -207,15 +219,21 @@ export interface SubjectCurriculum {
 /* ===================== 学习进度 ===================== */
 
 /**
- * 用户在某学科总大纲中勾选的“当前已学到的章节节点”。
- * 约定：当前选中章节及之前所有章节标记为 learned，之后为 unlearned。
+ * 用户在某学科总大纲中的学习进度。
+ * V1.2 起支持精确到知识点的已学列表与“老师今天讲到这里”锚点：
+ * - 若 learnedKnowledgeIds 存在，以它为精确已学范围（优先于 currentChapterId）；
+ * - 否则按旧 currentChapterId 展开该章及之前所有知识点（旧账号 / 旧快照 100% 平滑兼容）。
  */
 export interface LearningProgress {
   subjectId: SubjectId
   /** 英语学科的子方向 */
   direction?: EnglishDirection
-  /** 当前已学到的章节 id */
+  /** 当前已学到的章节 id（旧字段，保留兼容） */
   currentChapterId: string | null
+  /** 精确到知识点的已学列表（存在时优先于 currentChapterId） */
+  learnedKnowledgeIds?: string[]
+  /** 用户点击“老师今天讲到这里”的锚点知识点 id */
+  teacherStoppedKnowledgeId?: string
   /** 账号 id */
   accountId: string
   updatedAt: string
@@ -324,6 +342,12 @@ export interface StudyPlan {
   strategyNote?: string
   /** 排课时的已学进度基准 */
   currentChapterTitle?: string
+  /** 考试日期（YYYY-MM-DD），存在时展示倒计时并可据此推算建议总天数 */
+  examDate?: string
+  /** 周一~周日每日可用分钟数；缺省时沿用统一 dailyMinutes */
+  weeklyMinutes?: [number, number, number, number, number, number, number]
+  /** 课表第 1 天对应的日期（ISO），用于把 dayIndex 映射到星期与考试倒计时 */
+  startDate?: string
   createdAt: string
 }
 
@@ -360,6 +384,10 @@ export interface MistakeRecord {
   masteredBonusApplied?: number
   /** 标记已掌握时每个关联知识点实际增加的分数（封顶截断后精确回退依据） */
   masteredDeltas?: Record<string, number>
+  /** 6 大标准错因分类（AI 识别或学生手改确认） */
+  errorType?: ErrorType
+  /** 学生是否已手动确认 / 修改过错因（避免 AI 误判反复覆盖） */
+  errorTypeConfirmed?: boolean
   createdAt: string
 }
 
@@ -478,6 +506,8 @@ export interface HandwritingGradeResult {
   recognizedSteps: HandwritingStepFeedback[]
   errorSummary: string
   standardSolution: string
+  /** V1.2：6 大标准错因分类（仅答错时给出，用于针对性再练） */
+  errorType?: ErrorType
   /** 是否来自视觉演示模式 */
   isDemo: boolean
   /** 是否来自公共免费体验通道（而非个人 API Key） */

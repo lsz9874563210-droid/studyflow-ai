@@ -21,11 +21,13 @@ import {
 } from 'lucide-react'
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { MathText } from '@/components/Math'
+import { KnowledgeMap } from '@/components/KnowledgeMap'
 import { useApp } from '@/store/appContext'
 import {
   buildDiagnosticReport,
   buildMasteryFromDiagnostic,
   gradeQuestion,
+  resolveLearnedKnowledgeIds,
   type DiagnosticQuizParams,
 } from '@/lib/diagnostic'
 import { computeOverallMastery, filterWeakNodes } from '@/lib/mastery'
@@ -135,17 +137,40 @@ export function SubjectDiagnostic() {
   const quiz = draft.questions
   const reportResult = result ?? draft.result ?? null
   const currentChapterId = draft.currentChapterId
-  const currentChapter = useMemo(
-    () => chapters.find((chapter) => chapter.id === currentChapterId) ?? null,
-    [chapters, currentChapterId],
-  )
+  // V1.2：精确到知识点的已学范围。草稿无精确列表时，按旧 currentChapterId 展开（旧账号 / 旧快照兼容）。
+  const selectedIds = useMemo<Set<string>>(() => {
+    if (draft.learnedKnowledgeIds && draft.learnedKnowledgeIds.length > 0) {
+      return new Set(draft.learnedKnowledgeIds)
+    }
+    return new Set(
+      resolveLearnedKnowledgeIds(subjectId, effDirection, getProgress(subjectId, effDirection)),
+    )
+  }, [draft.learnedKnowledgeIds, subjectId, effDirection, getProgress])
+  const anchorId = draft.teacherStoppedKnowledgeId
+  const totalCount = chapters.reduce((sum, chapter) => sum + chapter.knowledge.length, 0)
+  const learnedCount = selectedIds.size
+  // 已选知识点涉及的章节（诊断出题的章节上下文）
   const learnedChapters = useMemo(
-    () => (currentChapter ? chapters.filter((chapter) => chapter.order <= currentChapter.order) : []),
-    [chapters, currentChapter],
+    () => chapters.filter((chapter) => chapter.knowledge.some((k) => selectedIds.has(k.id))),
+    [chapters, selectedIds],
   )
-  const learnedCount = learnedChapters.reduce((sum, chapter) => sum + chapter.knowledge.length, 0)
-  const unlearnedCount =
-    chapters.reduce((sum, chapter) => sum + chapter.knowledge.length, 0) - learnedCount
+  const currentChapter = useMemo(() => {
+    if (anchorId) {
+      const ch = chapters.find((c) => c.knowledge.some((k) => k.id === anchorId))
+      if (ch) return ch
+    }
+    let best: (typeof chapters)[number] | null = null
+    let bestOrder = -1
+    for (const chapter of chapters) {
+      for (const k of chapter.knowledge) {
+        if (selectedIds.has(k.id) && chapter.order > bestOrder) {
+          bestOrder = chapter.order
+          best = chapter
+        }
+      }
+    }
+    return best ?? chapters.find((c) => c.id === currentChapterId) ?? null
+  }, [chapters, anchorId, selectedIds, currentChapterId])
 
   function persist(patch: Partial<ActiveDiagnosticDraft>) {
     saveDiagnosticDraft({ ...draft, ...patch, updatedAt: new Date().toISOString() })
@@ -209,15 +234,70 @@ export function SubjectDiagnostic() {
     }
   }
 
-  function selectChapter(chapterId: string) {
-    persist({ currentChapterId: chapterId })
+  /** 提交精确知识点选择：同步草稿与学习进度，并推导兼容字段 currentChapterId */
+  function commitSelection(next: Set<string>, anchor?: string) {
+    const ids = Array.from(next)
+    let derivedChapterId: string | null = null
+    if (anchor) {
+      const ch = chapters.find((c) => c.knowledge.some((k) => k.id === anchor))
+      if (ch) derivedChapterId = ch.id
+    }
+    if (!derivedChapterId) {
+      let bestOrder = -1
+      for (const chapter of chapters) {
+        for (const k of chapter.knowledge) {
+          if (next.has(k.id) && chapter.order > bestOrder) {
+            bestOrder = chapter.order
+            derivedChapterId = chapter.id
+          }
+        }
+      }
+    }
+    persist({
+      learnedKnowledgeIds: ids,
+      teacherStoppedKnowledgeId: anchor ?? undefined,
+      currentChapterId: derivedChapterId,
+    })
     saveProgress({
       subjectId,
       direction: effDirection,
-      currentChapterId: chapterId,
+      currentChapterId: derivedChapterId,
+      learnedKnowledgeIds: ids,
+      teacherStoppedKnowledgeId: anchor ?? undefined,
       accountId: activeAccount.id,
       updatedAt: new Date().toISOString(),
     })
+  }
+
+  function toggleKnowledge(id: string) {
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    commitSelection(next, anchorId ?? undefined)
+  }
+
+  function toggleChapter(chapterId: string) {
+    const chapter = chapters.find((c) => c.id === chapterId)
+    if (!chapter) return
+    const ids = chapter.knowledge.map((k) => k.id)
+    const allSelected = ids.every((id) => selectedIds.has(id))
+    const next = new Set(selectedIds)
+    if (allSelected) ids.forEach((id) => next.delete(id))
+    else ids.forEach((id) => next.add(id))
+    commitSelection(next, anchorId ?? undefined)
+  }
+
+  /** “老师今天讲到这里”：一键选中到该知识点（含）为止，更靠后的自动取消 */
+  function markTeacherStopped(id: string) {
+    const next = new Set<string>()
+    let stop = false
+    for (const chapter of chapters) {
+      for (const k of chapter.knowledge) {
+        if (!stop) next.add(k.id)
+        if (k.id === id) stop = true
+      }
+    }
+    commitSelection(next, id)
   }
 
   /** 个人账号同步账号资料；游客仅在本次调研中修改年级 */
@@ -227,13 +307,16 @@ export function SubjectDiagnostic() {
   }
 
   async function startQuiz() {
-    if (!currentChapter) return
+    if (!currentChapter || selectedIds.size === 0) return
     setLoadError(null)
     setResult(null)
+    const ids = Array.from(selectedIds)
     saveProgress({
       subjectId,
       direction: effDirection,
       currentChapterId: currentChapter.id,
+      learnedKnowledgeIds: ids,
+      teacherStoppedKnowledgeId: anchorId ?? undefined,
       accountId: activeAccount.id,
       updatedAt: new Date().toISOString(),
     })
@@ -251,12 +334,14 @@ export function SubjectDiagnostic() {
         order: chapter.order,
         title: chapter.title,
       })),
-      learnedKnowledge: learnedChapters.flatMap((chapter) =>
-        chapter.knowledge.map((knowledge) => ({
-          id: knowledge.id,
-          name: knowledge.name,
-          chapterTitle: chapter.title,
-        })),
+      learnedKnowledge: chapters.flatMap((chapter) =>
+        chapter.knowledge
+          .filter((knowledge) => selectedIds.has(knowledge.id))
+          .map((knowledge) => ({
+            id: knowledge.id,
+            name: knowledge.name,
+            chapterTitle: chapter.title,
+          })),
       ),
       goal: draft.survey.goal,
       goalLabel: GOAL_LABELS[draft.survey.goal],
@@ -289,6 +374,7 @@ export function SubjectDiagnostic() {
       subjectId,
       direction: effDirection,
       currentChapterId,
+      learnedKnowledgeIds: Array.from(selectedIds),
       questions: graded,
       now,
       diagnosticId,
@@ -601,36 +687,33 @@ export function SubjectDiagnostic() {
       {step === 3 && (
         <div className="space-y-4">
           <div className="card">
-            <h3 className="font-semibold text-text">在总大纲中勾选“当前学到了哪一部分”</h3>
+            <h3 className="font-semibold text-text">勾选已学知识点，或一键点“老师今天讲到这里”</h3>
             <p className="mt-1 text-xs text-text-muted">
-              点击章节作为已学进度终点：该章及之前标记为已学并纳入出题范围，之后章节留待排课顺延。测评题严格不会超纲。
+              精确勾选你已经学过的知识点，摸底题只会在已学范围内出；点某个知识点右侧的“讲到这里”，会自动选中它及课程顺序之前的所有知识点，未学部分留待排课顺延，测评不超纲。
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-              <span className="chip bg-success-soft text-success">已学 · 纳入测评范围</span>
-              <span className="chip bg-surface-2 text-text-subtle">未学 · 留待排课顺延</span>
+              <span className="chip bg-success-soft text-success">已选 · 纳入测评</span>
+              <span className="chip bg-accent-soft text-accent">老师讲到这里</span>
+              <span className="chip bg-surface-2 text-text-subtle">未选 · 留待排课</span>
             </div>
           </div>
 
           <div className="card">
             <div className="sticky top-0 z-10 -mx-5 -mt-5 mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-white/95 px-5 py-3 backdrop-blur">
               <span className="text-sm text-text-muted">
-                {currentChapter ? (
+                已选 <span className="font-semibold text-success">{learnedCount}</span> /{' '}
+                {totalCount} 个知识点
+                {anchorId && currentChapter ? (
                   <>
-                    已选进度：截至第{' '}
-                    <span className="font-semibold text-text">{currentChapter.order}</span> 章“
-                    {currentChapter.title}” · 共{' '}
-                    <span className="font-medium text-success">{learnedCount}</span> 个已学知识点 /{' '}
-                    <span className="font-medium text-text-subtle">{unlearnedCount}</span>{' '}
-                    个未学知识点
+                    {' '}· 老师讲到：第 {currentChapter.order} 章“{currentChapter.title}”
                   </>
-                ) : (
-                  '请选择当前已学到的章节'
-                )}
+                ) : null}
+                {learnedCount === 0 ? '（请先勾选至少一个知识点）' : ''}
               </span>
               <button
                 type="button"
                 className="btn-primary text-xs"
-                disabled={!currentChapter || loading}
+                disabled={learnedCount === 0 || loading}
                 onClick={() => void startQuiz()}
               >
                 {loading ? (
@@ -645,61 +728,82 @@ export function SubjectDiagnostic() {
               </button>
             </div>
 
-            <ul className="divide-y divide-border">
+            <div className="space-y-3">
               {chapters.map((chapter) => {
-                const isLearned = currentChapter ? chapter.order <= currentChapter.order : false
-                const isCurrent = chapter.id === currentChapterId
+                const chapterIds = chapter.knowledge.map((k) => k.id)
+                const selectedInChapter = chapterIds.filter((id) => selectedIds.has(id))
+                const allSelected = selectedInChapter.length === chapterIds.length
                 return (
-                  <li key={chapter.id}>
-                    <button
-                      type="button"
-                      onClick={() => selectChapter(chapter.id)}
-                      className={`flex w-full items-start justify-between gap-3 rounded-md border-[1.5px] px-2 py-2.5 text-left transition-colors hover:bg-surface-2 ${
-                        isCurrent
-                          ? 'border-accent bg-accent-soft/60 ring-2 ring-accent-ring'
-                          : 'border-transparent'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-medium text-text-subtle">
-                            第 {chapter.order} 章
-                          </span>
-                          <span className="text-sm font-medium text-text">{chapter.title}</span>
-                          <span
-                            className={`chip ${
-                              isLearned
-                                ? 'bg-success-soft text-success'
-                                : 'bg-surface-2 text-text-subtle'
+                  <div
+                    key={chapter.id}
+                    className={`rounded-lg border-[1.5px] p-3 ${
+                      selectedInChapter.length > 0
+                        ? 'border-accent/40 bg-accent-soft/20'
+                        : 'border-border'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-text-subtle">
+                          第 {chapter.order} 章
+                        </span>
+                        <span className="text-sm font-medium text-text">{chapter.title}</span>
+                        <span className="chip bg-surface-2 text-text-subtle">
+                          {selectedInChapter.length}/{chapterIds.length} 已学
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleChapter(chapter.id)}
+                        className="text-xs text-accent hover:underline"
+                      >
+                        {allSelected ? '清空本章' : '全选本章'}
+                      </button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {chapter.knowledge.map((knowledge) => {
+                        const selected = selectedIds.has(knowledge.id)
+                        const isAnchor = knowledge.id === anchorId
+                        return (
+                          <div
+                            key={knowledge.id}
+                            className={`flex items-center gap-1 rounded-md border-[1.5px] px-2 py-1 text-[11px] transition-colors ${
+                              selected
+                                ? isAnchor
+                                  ? 'border-accent bg-accent text-white'
+                                  : 'border-success bg-success-soft text-success'
+                                : 'border-border bg-white text-text-muted hover:bg-surface-2'
                             }`}
                           >
-                            {isLearned ? '已学' : '未学'}
-                          </span>
-                          {isCurrent && <CheckCircle2 size={15} className="text-accent" />}
-                        </div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {chapter.knowledge.map((knowledge) => (
-                            <span
-                              key={knowledge.id}
-                              className={`rounded px-1.5 py-0.5 text-[11px] ${
-                                isLearned
-                                  ? 'bg-white text-text-muted ring-1 ring-border'
-                                  : 'bg-surface-2 text-text-subtle'
-                              }`}
+                            <button
+                              type="button"
+                              onClick={() => toggleKnowledge(knowledge.id)}
+                              className="font-medium"
+                              title={selected ? '取消已学' : '标记为已学'}
                             >
+                              {selected && <CheckCircle2 size={11} className="mr-0.5 inline" />}
                               {knowledge.name}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <span className="shrink-0 text-xs text-text-subtle">
-                        {chapter.knowledge.length} 个知识点
-                      </span>
-                    </button>
-                  </li>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => markTeacherStopped(knowledge.id)}
+                              className={`rounded px-1 py-0.5 text-[10px] ${
+                                isAnchor
+                                  ? 'bg-white/20 text-white'
+                                  : 'text-text-subtle hover:bg-surface-2'
+                              }`}
+                              title="老师今天讲到这里：自动选中到此处为止"
+                            >
+                              讲到这里
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
                 )
               })}
-            </ul>
+            </div>
           </div>
 
       {/* 生成中 / 中断 / 失败提示 */}
@@ -872,11 +976,33 @@ export function SubjectDiagnostic() {
             </>
           ) : (
             reportResult && (
-              <ReportView
-                result={reportResult}
-                onRestart={requestRestart}
-                onOverview={() => navigate('/overview')}
-              />
+              <>
+                <ReportView
+                  result={reportResult}
+                  onRestart={requestRestart}
+                  onOverview={() => navigate('/overview')}
+                />
+                <div className="card">
+                  <h3 className="font-semibold text-text">测评后知识掌握地图</h3>
+                  <p className="mt-1 text-xs text-text-muted">
+                    摸底结果已写入各知识点掌握度，点击任一节点可查看详情并发起专项练习。
+                  </p>
+                  <div className="mt-3">
+                    <KnowledgeMap
+                      compact
+                      subjectId={subjectId}
+                      direction={effDirection}
+                      onPracticeNode={(nodeId) =>
+                        navigate(
+                          `/quiz?subject=${subjectId}&target=${nodeId}${
+                            effDirection ? `&direction=${effDirection}` : ''
+                          }`,
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              </>
             )
           )}
         </div>

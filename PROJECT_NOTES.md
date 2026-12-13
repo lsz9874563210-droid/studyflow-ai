@@ -461,6 +461,23 @@
 - 浏览器冒烟：首页四态主任务卡、考考我生成后配置自动折叠、专注模式隐藏全部导航，均验证通过。
 - 本阶段按要求未重打 Windows 安装包，`release/` 仍不入库；未引入 `pdfjs-dist`，未硬编码 Key，无直角引号。
 
+### 2026-12-13 · V1.2 阶段（知识掌握地图 + 精确进度 + AI 分层引导 + 错因分类再练 + 间隔复习与灵活课表）
+
+**前置**：先完成 V1.1 §0.2 的 5 处轻量前置微修复（复习后刷新 `nextReviewAt`、游客演示证据基线等），再落地 V1.2 五大模块。
+
+**主要改动**
+- 模块 A 知识掌握地图：新增 `src/components/KnowledgeMap.tsx`，章节矩阵 + 五态着色 + 详情抽屉 + 一键专项练习跳转，嵌入 Overview 与诊断报告页，无重型图谱依赖。
+- 模块 B 精确进度：`LearningProgress.learnedKnowledgeIds` 知识点级勾选 + “老师今天讲到这里”按章批量；`resolveLearnedKnowledgeIds` 统一真相源，摸底 / 排课 / 地图不超纲，旧快照兼容。
+- 模块 C 学习特征 + AI 分层引导：新增 `src/lib/learnerProfile.ts`；AiTutorDrawer 接入 QuizMe，提交前“提示我 / 引导我”，`usedHint` 0.85 系数，限 6 轮 + 离线兜底。
+- 模块 D 错因分类再练：新增 `src/lib/errorTypes.ts`（6 类），学生可手改确认；错题本与考考我均支持“针对这个错误再练一道”并联动掌握度。
+- 模块 E 间隔复习 + 灵活课表 + 成长反馈：复习优先 0 额度复用历史题；考试倒计时 / 按星期时长 / 15 分钟快刷 / 未完顺延；讲义直出 3 题；新增 `src/lib/growth.ts` 正向成长反馈。
+- 修复：AI 排课成功分支漏写 `examDate` 等导致倒计时不显示；类型层 8 处字段不匹配；`updateMistakeErrorType` 未注入 context；oxlint 8 个新增 warning 清零（含 `border-line` → `border-border`）。
+
+**自检结果**
+- `tsc -b` 退出码 0；`oxlint` 0 error / 0 warning（54 文件，116 规则）；`vite build` 通过，无 >500 kB chunk（最大 index 367.30 kB）。
+- 浏览器冒烟（游客无 Key）：Overview 地图 + 成长卡 + 抽屉 + 跳转；QuizMe 提示按钮 + 6 错因下拉 + 再练 + 引导抽屉第 1 / 6 轮离线回复；DailyPlan 展开表单 + 考试日期 + 15 分钟快刷 + 星期时长 + “距考试还有 10 天” + 成长条，全部通过。
+- 合规：全仓 0 直角引号、0 硬编码 Key，未引入 `pdfjs-dist`，未修改 `docs/supabase_schema.sql`；V1.2 未新增第三方 npm 依赖；按任务单未重打 Windows `.exe`。
+
 ---
 
 ## 二、第三方开源依赖清单
@@ -521,6 +538,7 @@
 - [x] 模块 7：PWA 移动端安装 + Electron Windows 安装包 + 参赛说明文档
 - [x] 模块 8：服务端安全代理 + 公共免费体验额度 + BYOK 个人密钥三层调用架构
 - [x] V1.1 迭代：五态无约分证据驱动掌握度 + 全场景防丢题与幂等计分 + 四态首页 + 专注答题模式
+- [x] V1.2 迭代：知识掌握地图 + 知识点级精确进度 + AI 三层分层引导 + 6 大错因分类再练 + 间隔复习与灵活课表
 
 ---
 

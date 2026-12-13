@@ -23,22 +23,17 @@ function hash01(str: string): number {
 const DAY_MS = 24 * 60 * 60 * 1000
 
 /**
- * 为游客模式生成某学科（可选子方向）的示例掌握度画像（确定性）。
- * V1.1 起改为“示例作答证据 + 五态派生”，天然呈现熟练掌握 / 基本掌握 /
- * 需要加强 / 正在评估 / 待测评，并附带 1~2 个到期复习提醒。
+ * 生成游客模式某学科（可选子方向）的示例作答证据（确定性）。
+ * 与 getDemoMastery 共用同一真相源：游客首次在该学科 recordAttempt 时，
+ * 若尚无该学科基础演示证据，先合并这些 attempts 作为基线，
+ * 避免游客答 1 题就把原本演示的熟练节点刷回 evaluating。
  */
-export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirection): KnowledgeNode[] {
+export function getDemoAttempts(
+  subjectId: SubjectId,
+  direction?: EnglishDirection,
+  nowMs: number = Date.now(),
+): AttemptRecord[] {
   const nodes = getAllKnowledge(subjectId, direction)
-  const now = Date.now()
-  const baseNodes: KnowledgeNode[] = nodes.map((node) => ({
-    ...node,
-    isLearned: true,
-    masteryScore: 0,
-    isWeak: false,
-    masteryLevel: 'unassessed',
-    evidenceCount: 0,
-  }))
-
   const attempts: AttemptRecord[] = []
   const push = (
     knowledgeId: string,
@@ -56,7 +51,7 @@ export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirectio
       correct,
       usedHint,
       source: 'quiz',
-      createdAt: new Date(now - daysAgo * DAY_MS).toISOString(),
+      createdAt: new Date(nowMs - daysAgo * DAY_MS).toISOString(),
     })
   }
 
@@ -90,7 +85,27 @@ export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirectio
     // bucket === 9：待测评，无任何作答证据
   })
 
-  return recomputeKnowledgeNodes(baseNodes, attempts, { now: new Date(now) })
+  return attempts
+}
+
+/**
+ * 为游客模式生成某学科（可选子方向）的示例掌握度画像（确定性）。
+ * V1.1 起改为“示例作答证据 + 五态派生”，天然呈现熟练掌握 / 基本掌握 /
+ * 需要加强 / 正在评估 / 待测评，并附带 1~2 个到期复习提醒。
+ */
+export function getDemoMastery(subjectId: SubjectId, direction?: EnglishDirection): KnowledgeNode[] {
+  const nodes = getAllKnowledge(subjectId, direction)
+  const nowMs = Date.now()
+  const baseNodes: KnowledgeNode[] = nodes.map((node) => ({
+    ...node,
+    isLearned: true,
+    masteryScore: 0,
+    isWeak: false,
+    masteryLevel: 'unassessed',
+    evidenceCount: 0,
+  }))
+  const attempts = getDemoAttempts(subjectId, direction, nowMs)
+  return recomputeKnowledgeNodes(baseNodes, attempts, { now: new Date(nowMs) })
 }
 
 /** 为游客模式生成示例每日课表（7 天） */

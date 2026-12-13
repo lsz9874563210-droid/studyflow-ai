@@ -8,7 +8,7 @@ import {
 } from 'react'
 import { createAccount, createGuestAccount, genId } from '@/data/defaults'
 import { getAllKnowledge, getChapters, progressKey } from '@/data/curriculum'
-import { getDemoMastery, getDemoStudyPlan } from '@/data/demo'
+import { getDemoAttempts, getDemoMastery, getDemoStudyPlan } from '@/data/demo'
 import {
   loadAccountStore,
   loadDiagnosticDrafts,
@@ -38,6 +38,7 @@ import type {
 } from '@/lib/storage'
 import { deleteAccountMedia, deleteMediaImage, saveMediaImage } from '@/lib/mediaDb'
 import { recomputeKnowledgeNodes } from '@/lib/mastery'
+import { resolveLearnedKnowledgeIds } from '@/lib/diagnostic'
 import { isSupabaseConfigured } from '@/lib/supabase'
 import {
   buildSanitizedSnapshot,
@@ -68,6 +69,7 @@ import type {
   AttemptRecord,
   DiagnosticResult,
   EnglishDirection,
+  ErrorType,
   GradeLevel,
   KnowledgeNode,
   LearningProgress,
@@ -288,6 +290,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (progress: LearningProgress) => {
       updateCurrentStudy((data) => {
         const key = progressKey(progress.subjectId, progress.direction)
+        const now = new Date().toISOString()
+        // V1.2：保存进度后立刻同步 knowledgeByKey 各节点的 isLearned，
+        // 并保留已有 attempts 派生的掌握度不丢失（无节点时不创建，避免覆盖游客演示基线）。
+        let knowledgeByKey = data.knowledgeByKey
+        const existingNodes = data.knowledgeByKey[key]
+        if (existingNodes) {
+          const learnedSet = new Set(
+            resolveLearnedKnowledgeIds(progress.subjectId, progress.direction, progress),
+          )
+          const synced = existingNodes.map((node) => ({
+            ...node,
+            isLearned: learnedSet.has(node.id),
+          }))
+          const scopedAttempts = (data.attempts ?? []).filter(
+            (item) =>
+              item.subjectId === progress.subjectId &&
+              (item.direction ?? undefined) === (progress.direction ?? undefined),
+          )
+          knowledgeByKey = {
+            ...data.knowledgeByKey,
+            [key]: recomputeKnowledgeNodes(synced, scopedAttempts),
+          }
+        }
         return {
           ...data,
           progressByKey: {
@@ -295,9 +320,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             [key]: {
               ...progress,
               accountId: activeAccount.id,
-              updatedAt: new Date().toISOString(),
+              updatedAt: now,
             },
           },
+          knowledgeByKey,
         }
       })
     },
@@ -377,6 +403,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
     },
     [updateCurrentStudy, activeAccount.id],
+  )
+
+  const patchStudyPlan = useCallback(
+    (
+      subjectId: SubjectId,
+      direction: EnglishDirection | undefined,
+      patch: Partial<StudyPlan>,
+    ) => {
+      updateCurrentStudy((data) => {
+        const key = progressKey(subjectId, direction)
+        const plan = data.plansByKey?.[key]
+        if (!plan) return data
+        return {
+          ...data,
+          plansByKey: {
+            ...(data.plansByKey ?? {}),
+            [key]: { ...plan, ...patch },
+          },
+        }
+      })
+    },
+    [updateCurrentStudy],
   )
 
   const toggleStudyTask = useCallback(
@@ -510,6 +558,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const account = storeRef.current.accounts.find((item) => item.id === accountId)
       const key = progressKey(attempt.subjectId, attempt.direction)
+      // 游客首次在该学科作答：合并该学科演示证据作为基线，避免把演示熟练点刷回 evaluating
+      const subjectEvidenceOf = (list: AttemptRecord[]) =>
+        list.some(
+          (item) =>
+            item.subjectId === attempt.subjectId &&
+            (item.direction ?? undefined) === (attempt.direction ?? undefined),
+        )
+      const baselineAttempts =
+        account?.isGuest && !subjectEvidenceOf(data.attempts ?? [])
+          ? [...getDemoAttempts(attempt.subjectId, attempt.direction), ...(data.attempts ?? [])]
+          : (data.attempts ?? [])
       const baseNodes =
         data.knowledgeByKey[key] ??
         (account?.isGuest
@@ -518,7 +577,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const markedNodes = baseNodes.map((node) =>
         node.id === attempt.knowledgeId ? { ...node, isLearned: true } : node,
       )
-      const nextAttempts = [...(data.attempts ?? []), attempt]
+      const nextAttempts = [...baselineAttempts, attempt]
       const nodes = recomputeKnowledgeNodes(markedNodes, nextAttempts)
       const node = nodes.find((item) => item.id === attempt.knowledgeId) ?? null
       const now = new Date().toISOString()
@@ -527,15 +586,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const current = prev[accountId] ?? createEmptyAccountStudyData()
         const currentAttempts = current.attempts ?? []
         if (currentAttempts.some((item) => item.attemptId === attempt.attemptId)) return prev
+        const curBaseline =
+          account?.isGuest && !subjectEvidenceOf(currentAttempts)
+            ? [...getDemoAttempts(attempt.subjectId, attempt.direction), ...currentAttempts]
+            : currentAttempts
         const currentNodes = current.knowledgeByKey[key] ?? markedNodes
+        // 同步把本题知识点标为已学，保证进度与掌握度一致（修复：currentNodes 分支同样标记）
+        const markedCurrentNodes = currentNodes.map((node) =>
+          node.id === attempt.knowledgeId ? { ...node, isLearned: true } : node,
+        )
         return {
           ...prev,
           [accountId]: {
             ...current,
-            attempts: [...currentAttempts, attempt],
+            attempts: [...curBaseline, attempt],
             knowledgeByKey: {
               ...current.knowledgeByKey,
-              [key]: recomputeKnowledgeNodes(currentNodes, [...currentAttempts, attempt]),
+              [key]: recomputeKnowledgeNodes(markedCurrentNodes, [...curBaseline, attempt]),
             },
             updatedAt: now,
           },
@@ -667,6 +734,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
         activeAccount
       const { params, chapterId } = request
       const subjectKey = subjectKeyOf(params.subjectId, params.direction)
+
+      // V1.2 模块 E：间隔复习优先零额度复用历史题。目标知识点已有足够历史题时，
+      // 直接复用重做，不调用 AI，避免重复消耗额度；不足时再走正常出题流程。
+      const presetTotal =
+        params.typePreset === 'choice' ? 4 : params.typePreset === 'subjective' ? 2 : 3
+      const targetIds = new Set((params.targets ?? []).map((t) => t.id))
+      const reusedHistory: QuizQuestion[] = []
+      const seenStems = new Set<string>()
+      for (const record of currentStudy().quizHistory ?? []) {
+        if (
+          record.subjectId !== params.subjectId ||
+          (record.direction ?? null) !== (params.direction ?? null)
+        ) {
+          continue
+        }
+        for (const question of record.questions) {
+          if (targetIds.size > 0 && !targetIds.has(question.knowledgeId)) continue
+          if (seenStems.has(question.stem)) continue
+          seenStems.add(question.stem)
+          reusedHistory.push(question)
+          if (reusedHistory.length >= presetTotal) break
+        }
+        if (reusedHistory.length >= presetTotal) break
+      }
+      if (reusedHistory.length >= presetTotal) {
+        const draft: ActiveQuizDraft = {
+          accountId: account.id,
+          subjectId: params.subjectId,
+          direction: params.direction,
+          config: {
+            mode: params.mode,
+            difficulty: params.difficulty,
+            typePreset: params.typePreset,
+            chapterId,
+          },
+          questions: reusedHistory.slice(0, presetTotal),
+          currentIndex: 0,
+          states: {},
+          attemptIds: {},
+          source: 'reuse',
+          notice: `已复用你做过的 ${presetTotal} 道题（0 额度），重做一遍巩固间隔复习，完成后掌握度照常联动。`,
+          updatedAt: new Date().toISOString(),
+        }
+        saveQuizDraft(draft)
+        setQuizDrafts(loadQuizDrafts())
+        return
+      }
+
       const jobKey = pendingJobKey(account.id, subjectKey, 'quiz')
       const job: PendingAIJob = {
         jobId: genId('job'),
@@ -734,7 +849,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setPendingJobs(failedStore)
       }
     },
-    [activeAccount],
+    [activeAccount, currentStudy],
   )
 
   const startDiagnosticQuiz = useCallback(
@@ -970,6 +1085,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ...(nodes ? { knowledgeByKey: { ...data.knowledgeByKey, [key]: nodes } } : {}),
         }
       })
+    },
+    [updateCurrentStudy],
+  )
+
+  const updateMistakeErrorType = useCallback(
+    (mistakeId: string, errorType: ErrorType, confirmed = true) => {
+      updateCurrentStudy((data) => ({
+        ...data,
+        mistakes: (data.mistakes ?? []).map((item) =>
+          item.id === mistakeId
+            ? { ...item, errorType, errorTypeConfirmed: confirmed }
+            : item,
+        ),
+      }))
     },
     [updateCurrentStudy],
   )
@@ -1335,6 +1464,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      patchStudyPlan,
       recordAttempt,
       getAttempts,
       applyQuizOutcome,
@@ -1359,6 +1489,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,
+      updateMistakeErrorType,
       deleteMistakeRecord,
       getLectureNotes,
       addLectureNote,
@@ -1392,6 +1523,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getStudyPlan,
       saveStudyPlan,
       toggleStudyTask,
+      patchStudyPlan,
       recordAttempt,
       getAttempts,
       applyQuizOutcome,
@@ -1416,6 +1548,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getMistakes,
       addMistakeRecord,
       updateMistakeStatus,
+      updateMistakeErrorType,
       deleteMistakeRecord,
       getLectureNotes,
       addLectureNote,

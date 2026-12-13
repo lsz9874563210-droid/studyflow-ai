@@ -148,7 +148,7 @@ export interface ActiveQuizDraft {
   states: Record<string, QuizQuestionDraftState>
   /** 每题关联的唯一 attemptId，保证已计分题目绝不重复计分 */
   attemptIds: Record<string, string>
-  source: 'deepseek' | 'public' | 'demo' | null
+  source: 'deepseek' | 'public' | 'demo' | 'reuse' | null
   notice?: string | null
   /** 是否已归档进历史练习 */
   archived?: boolean
@@ -168,6 +168,10 @@ export interface ActiveDiagnosticDraft {
     painPoint: string
   }
   currentChapterId: string | null
+  /** V1.2：精确到知识点的已学列表（存在时优先于 currentChapterId） */
+  learnedKnowledgeIds?: string[]
+  /** V1.2：用户点击“老师今天讲到这里”的锚点知识点 id */
+  teacherStoppedKnowledgeId?: string
   questions: DiagnosticQuestion[] | null
   source: 'deepseek' | 'public' | 'demo' | null
   fallbackReason?: string | null

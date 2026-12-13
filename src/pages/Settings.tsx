@@ -547,7 +547,12 @@ function SettingsPanel() {
           aria-expanded={advancedOpen}
         >
           <div>
-            <h3 className="font-semibold text-text">高级设置</h3>
+            <h3 className="flex items-center gap-2 font-semibold text-text">
+              高级设置
+              <span className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-normal text-text-subtle">
+                普通学习无需修改
+              </span>
+            </h3>
             <p className="mt-0.5 text-xs leading-relaxed text-text-muted">
               填写自己的 API Key、自定义云端服务器、离线备份与本地数据维护。日常演示无需展开，公共免费通道与演示模式即可体验全部功能。
             </p>

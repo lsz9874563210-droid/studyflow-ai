@@ -137,11 +137,13 @@ export function evaluateMastery(attempts: AttemptRecord[]): MasteryEvaluation {
 
   let basis: string
   if (level === 'evaluating') {
-    basis = lastTwoWrong
-      ? `已测 ${evidenceCount} 次且最近两次遇阻，建议再练 1 题确认`
-      : `已积累 ${evidenceCount}/${MIN_EVIDENCE_FOR_VERDICT} 次有效作答，再测 ${
-          MIN_EVIDENCE_FOR_VERDICT - evidenceCount
-        } 题形成判断`
+    // lastTwoWrong 会被 isWeak 优先吸收为 weak，此处仅可能命中“仅 1 次且答错”的温和提示
+    basis =
+      evidenceCount === 1 && !sortedDesc[0].correct
+        ? '初测遇阻（已测 1/3 次），建议再练 1 题确认'
+        : `已积累 ${evidenceCount}/${MIN_EVIDENCE_FOR_VERDICT} 次有效作答，再测 ${
+            MIN_EVIDENCE_FOR_VERDICT - evidenceCount
+          } 题形成判断`
   } else if (level === 'weak') {
     basis = lastTwoWrong
       ? '最近连续 2 次作答遇阻，建议优先巩固'
@@ -263,17 +265,23 @@ export function recomputeKnowledgeNodes(
         !attempt.correct &&
         now.getTime() - timestampOf(attempt.createdAt) <= 3 * DAY_MS,
     )
-    const nextReviewAt =
-      node.nextReviewAt ??
-      (lastPracticedAt
-        ? new Date(
-            timestampOf(lastPracticedAt) + reviewIntervalDays(evaluation.level) * DAY_MS,
-          ).toISOString()
-        : undefined)
     const latestEvidence = evidence
       .slice()
       .sort((a, b) => timestampOf(b.createdAt) - timestampOf(a.createdAt))[0]
     const lastActivityAt = latestEvidence?.createdAt ?? lastPracticedAt
+    // 修复：有有效作答证据时，始终依据最新活动时间重算下次复习；
+    // 若节点已有外部计划的更晚复习日期则取更晚者，绝不沿用过期旧 nextReviewAt 导致刚复习完仍亮 urgent。
+    const freshNextReviewAt = lastActivityAt
+      ? new Date(
+          timestampOf(lastActivityAt) + reviewIntervalDays(evaluation.level) * DAY_MS,
+        ).toISOString()
+      : undefined
+    const nextReviewAt =
+      freshNextReviewAt &&
+      node.nextReviewAt &&
+      timestampOf(node.nextReviewAt) > timestampOf(freshNextReviewAt)
+        ? node.nextReviewAt
+        : freshNextReviewAt ?? node.nextReviewAt
 
     return {
       ...node,

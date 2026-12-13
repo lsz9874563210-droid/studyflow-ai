@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,6 +25,8 @@ import {
   SUBJECT_LABELS,
 } from '@/types/study'
 import type { EnglishDirection, MasteryLevel, SubjectId } from '@/types/study'
+import { KnowledgeMap } from '@/components/KnowledgeMap'
+import { computeGrowthSummary } from '@/lib/growth'
 
 const SUBJECT_ACCENT: Record<SubjectId, string> = {
   advanced_math: 'var(--color-math)',
@@ -109,12 +111,15 @@ export function Overview() {
     getProgress,
     getLatestDiagnostic,
     getStudyPlan,
+    getAttempts,
+    getMistakes,
     toggleStudyTask,
     quizDrafts,
     diagnosticDrafts,
   } = useApp()
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
   const [engDirection, setEngDirection] = useState<EnglishDirection>('cet4')
+  const navigate = useNavigate()
 
   const effDirection = subject === 'english' ? engDirection : undefined
   const nodes = useMemo(
@@ -134,6 +139,16 @@ export function Overview() {
     [learned],
   )
   const dueList = useMemo(() => filterReviewDueNodes(learned), [learned])
+  const growth = useMemo(
+    () =>
+      computeGrowthSummary({
+        attempts: getAttempts(subject, effDirection),
+        mistakes: getMistakes(subject, effDirection),
+        nodes,
+        plan: getStudyPlan(subject, effDirection),
+      }),
+    [getAttempts, getMistakes, getStudyPlan, subject, effDirection, nodes],
+  )
 
   const currentChapterTitle = useMemo(() => {
     if (!progress?.currentChapterId) return null
@@ -591,6 +606,55 @@ export function Overview() {
                 ))}
               </ul>
             )}
+          </section>
+
+          <section className="card">
+            <h3 className="font-semibold text-text">最近成长</h3>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text-muted">
+              <span>
+                本周答对 <b className="text-text">{growth.weekCorrect}</b> 题
+              </span>
+              <span>
+                新掌握 <b className="text-text">{growth.newlyMastered}</b> 个知识点
+              </span>
+              <span>
+                连续打卡 <b className="text-text">{growth.streakDays}</b> 天
+              </span>
+            </div>
+            {growth.highlights.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {growth.highlights.map((highlight) => (
+                  <span key={highlight} className="chip bg-success-soft text-success">
+                    {highlight}
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-text">个人知识掌握地图</h3>
+              <Link to="/subject" className="btn-ghost text-xs">
+                调整已学进度 <ArrowRight size={13} />
+              </Link>
+            </div>
+            <p className="mt-1 text-xs text-text-muted">
+              点击任一知识点查看详情与掌握度证据，可一键发起专项练习。未学知识点灰显，不纳入测评与排课。
+            </p>
+            <div className="mt-3">
+              <KnowledgeMap
+                subjectId={subject}
+                direction={effDirection}
+                onPracticeNode={(nodeId) =>
+                  navigate(
+                    `/quiz?subject=${subject}&target=${nodeId}${
+                      effDirection ? `&direction=${effDirection}` : ''
+                    }`,
+                  )
+                }
+              />
+            </div>
           </section>
 
           {dueList.length > 0 && (

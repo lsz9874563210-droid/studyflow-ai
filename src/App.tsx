@@ -6,6 +6,12 @@ import { DailyPlan } from '@/pages/DailyPlan'
 import { Mistakes } from '@/pages/Mistakes'
 import { QuizMe } from '@/pages/QuizMe'
 import { Settings } from '@/pages/Settings'
+import { useApp } from '@/store/AppContext'
+
+function SubjectDiagnosticRoute() {
+  const { activeAccount } = useApp()
+  return <SubjectDiagnostic key={activeAccount.id} />
+}
 
 export default function App() {
   return (
@@ -13,7 +19,7 @@ export default function App() {
       <Route element={<AppLayout />}>
         <Route path="/" element={<Navigate to="/overview" replace />} />
         <Route path="/overview" element={<Overview />} />
-        <Route path="/subject" element={<SubjectDiagnostic />} />
+        <Route path="/subject" element={<SubjectDiagnosticRoute />} />
         <Route path="/plan" element={<DailyPlan />} />
         <Route path="/mistakes" element={<Mistakes />} />
         <Route path="/quiz" element={<QuizMe />} />

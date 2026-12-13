@@ -12,7 +12,15 @@ import { decryptApiKey } from '@/lib/crypto'
 import { genId, isModelConfigured } from '@/data/defaults'
 import { generateDemoQuiz } from '@/data/diagnosticDemo'
 import type { DiagnosticQuizParams } from '@/lib/diagnostic'
-import type { DiagnosticQuestion, ModelConfig } from '@/types/study'
+import { buildLocalStudyPlan } from '@/lib/planner'
+import type { StudyPlanParams } from '@/lib/planner'
+import type {
+  DiagnosticQuestion,
+  ModelConfig,
+  StudyPlan,
+  StudyTask,
+  TaskType,
+} from '@/types/study'
 
 export interface ConnectivityResult {
   ok: boolean
@@ -393,4 +401,158 @@ export async function generateDiagnosticQuiz(
   const learnedOrders = params.learnedChapters.map((c) => c.order)
   const questions = generateDemoQuiz(params.subjectId, params.direction, learnedOrders, 5)
   return { questions, source: 'demo' }
+}
+
+/* ===================== 动态排课（DeepSeek 实时 + 本地智能引擎兜底） ===================== */
+
+interface RawStudyTask {
+  dayIndex?: unknown
+  type?: unknown
+  title?: unknown
+  chapterId?: unknown
+  knowledgeId?: unknown
+  minutes?: unknown
+  description?: unknown
+}
+
+function buildStudyPlanPrompt(params: StudyPlanParams): string {
+  const scope = params.directionLabel ? `${params.subjectLabel}（${params.directionLabel}）` : params.subjectLabel
+  const weakList = params.learnedWeakNodes.length
+    ? params.learnedWeakNodes
+        .map(
+          (node) =>
+            `${node.name}（知识点ID：${node.id}，章节ID：${node.chapterId}，掌握度：${node.masteryScore}）`,
+        )
+        .join('\n')
+    : '无'
+  const unlearnedList = params.unlearnedChapters.length
+    ? params.unlearnedChapters
+        .map((chapter) => `第 ${chapter.order} 章 ${chapter.title}（章节ID：${chapter.id}）`)
+        .join('\n')
+    : '无，已全部学完'
+  const chapterList = params.allChapters
+    .map(
+      (chapter) =>
+        `第 ${chapter.order} 章 ${chapter.title}（章节ID：${chapter.id}）：${chapter.knowledge
+          .map((node) => `${node.name}（${node.id}）`)
+          .join('、')}`,
+    )
+    .join('\n')
+
+  return [
+    `你是一位学习规划专家，请为${params.gradeLabel}学生制定${scope}的 ${params.totalDays} 天学习课表。`,
+    `每日可用 ${params.dailyMinutes} 分钟，目标程度：${params.goal}。当前进度：${params.currentChapterTitle}。`,
+    `已学薄弱知识点（按掌握度从低到高）：\n${weakList}`,
+    `尚未学习的章节（必须按顺序推进）：\n${unlearnedList}`,
+    `完整大纲与可用ID：\n${chapterList}`,
+    '排课要求：前 35%～45% 的天数优先修补已学薄弱点，之后按顺序推进未学章节；每推进 1～2 章安排一次综合练习。若已无未学章节，则安排薄弱点攻坚与章节综合冲刺。',
+    '每天 1～3 条任务，每天任务 minutes 之和必须严格等于每日可用分钟数。任务需含具体中文标题与一句可执行的 description。',
+    'chapterId 与 knowledgeId 只能使用上述完整大纲中的ID。review 必须关联已学薄弱知识点；new_chapter 必须且只能关联未学章节；综合 practice 可以不关联 knowledgeId。',
+    '严格只返回 JSON，不要输出 Markdown 或解释文字，格式如下：',
+    '{"strategyNote":"一句话说明排课策略","tasks":[{"dayIndex":1,"type":"review","title":"任务标题","chapterId":"可用章节ID","knowledgeId":"可用知识点ID","minutes":30,"description":"执行建议"}]}',
+  ].join('\n\n')
+}
+
+function normalizeStudyTasks(rawTasks: unknown, params: StudyPlanParams): StudyTask[] {
+  if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
+    throw new Error('返回 JSON 结构异常（缺少 tasks 数组）')
+  }
+  const validTypes: TaskType[] = ['review', 'new_chapter', 'practice']
+  const chapters = params.allChapters
+  const allKnowledge = chapters.flatMap((chapter) => chapter.knowledge)
+  const unlearnedIds = new Set(params.unlearnedChapters.map((chapter) => chapter.id))
+  const weakIds = new Set(params.learnedWeakNodes.map((node) => node.id))
+
+  const tasks = rawTasks.map((value, index): StudyTask => {
+    const raw = value as RawStudyTask
+    if (!Number.isInteger(raw.dayIndex) || (raw.dayIndex as number) < 1 || (raw.dayIndex as number) > params.totalDays) {
+      throw new Error(`第 ${index + 1} 条任务的 dayIndex 不合法`)
+    }
+    if (typeof raw.type !== 'string' || !validTypes.includes(raw.type as TaskType)) {
+      throw new Error(`第 ${index + 1} 条任务的 type 不合法`)
+    }
+    const title = asString(raw.title).trim()
+    const minutes = raw.minutes
+    if (!title || typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes <= 0) {
+      throw new Error(`第 ${index + 1} 条任务的标题或 minutes 不合法`)
+    }
+
+    const chapterId = asString(raw.chapterId).trim() || undefined
+    const knowledgeId = asString(raw.knowledgeId).trim() || undefined
+    const chapter = chapterId ? chapters.find((item) => item.id === chapterId) : undefined
+    const knowledge = knowledgeId ? allKnowledge.find((item) => item.id === knowledgeId) : undefined
+    if ((chapterId && !chapter) || (knowledgeId && !knowledge)) {
+      throw new Error(`第 ${index + 1} 条任务使用了大纲之外的关联ID`)
+    }
+    if (chapter && knowledge && knowledge.chapterId !== chapter.id) {
+      throw new Error(`第 ${index + 1} 条任务的章节与知识点不匹配`)
+    }
+    if (raw.type === 'new_chapter' && (!chapter || !unlearnedIds.has(chapter.id))) {
+      throw new Error(`第 ${index + 1} 条新课任务未关联合法的未学章节`)
+    }
+    if (raw.type === 'review' && (!knowledge || !weakIds.has(knowledge.id))) {
+      throw new Error(`第 ${index + 1} 条复盘任务未关联合法的薄弱知识点`)
+    }
+
+    return {
+      id: genId('task'),
+      dayIndex: raw.dayIndex as number,
+      type: raw.type as TaskType,
+      title,
+      chapterId,
+      chapterTitle: chapter?.title,
+      knowledgeId,
+      knowledgeName: knowledge?.name,
+      minutes,
+      description: asString(raw.description).trim() || '按任务要求完成学习，并记录疑难与错因。',
+      completed: false,
+    }
+  })
+
+  for (let day = 1; day <= params.totalDays; day++) {
+    const dayTasks = tasks.filter((task) => task.dayIndex === day)
+    const totalMinutes = dayTasks.reduce((sum, task) => sum + task.minutes, 0)
+    if (dayTasks.length === 0 || Math.abs(totalMinutes - params.dailyMinutes) > 10) {
+      throw new Error(`第 ${day} 天任务缺失或总时长不符合要求`)
+    }
+  }
+  return tasks
+}
+
+/** 生成动态课表；真实模型未配置、请求失败或结构不合规时自动使用本地智能引擎。 */
+export async function generateStudyPlan(
+  params: StudyPlanParams,
+  deepseek: ModelConfig,
+  accountId: string,
+): Promise<StudyPlan> {
+  if (isModelConfigured(deepseek)) {
+    try {
+      const raw = await chatDeepSeek(
+        deepseek,
+        [{ role: 'user', content: buildStudyPlanPrompt(params) }],
+        { temperature: 0.4, maxTokens: 8192 },
+      )
+      const parsed = extractJSON(raw) as { strategyNote?: unknown; tasks?: unknown }
+      const strategyNote = asString(parsed.strategyNote).trim()
+      if (!strategyNote) throw new Error('返回 JSON 缺少 strategyNote')
+      const tasks = normalizeStudyTasks(parsed.tasks, params)
+      return {
+        id: genId('plan'),
+        accountId,
+        subjectId: params.subjectId,
+        direction: params.direction,
+        totalDays: params.totalDays,
+        dailyMinutes: params.dailyMinutes,
+        goal: params.goal,
+        tasks,
+        source: 'deepseek',
+        strategyNote,
+        currentChapterTitle: params.currentChapterTitle,
+        createdAt: new Date().toISOString(),
+      }
+    } catch (err) {
+      console.warn('[generateStudyPlan] DeepSeek 排课失败，降级为本地智能排课：', err)
+    }
+  }
+  return buildLocalStudyPlan(params, accountId)
 }

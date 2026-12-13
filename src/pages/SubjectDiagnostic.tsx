@@ -74,11 +74,14 @@ export function SubjectDiagnostic() {
   const [subjectId, setSubjectId] = useState<SubjectId>('advanced_math')
   const [direction, setDirection] = useState<EnglishDirection>('cet4')
 
+  const [surveyGrade, setSurveyGrade] = useState<GradeLevel>(activeAccount.grade)
   const [goal, setGoal] = useState<GoalLevel>('proficient')
   const [dailyMinutes, setDailyMinutes] = useState<number>(60)
   const [painPoint, setPainPoint] = useState('')
 
-  const [currentChapterId, setCurrentChapterId] = useState<string | null>(null)
+  const [currentChapterId, setCurrentChapterId] = useState<string | null>(
+    () => getProgress('advanced_math')?.currentChapterId ?? null,
+  )
 
   const [quiz, setQuiz] = useState<DiagnosticQuestion[] | null>(null)
   const [quizSource, setQuizSource] = useState<'deepseek' | 'demo' | null>(null)
@@ -117,8 +120,20 @@ export function SubjectDiagnostic() {
     setCurrentChapterId(getProgress('english', d)?.currentChapterId ?? null)
   }
 
-  /** 年级直接以账号资料为单一真相源；个人账号修改时同步更新账号资料 */
+  function selectChapter(chapterId: string) {
+    setCurrentChapterId(chapterId)
+    saveProgress({
+      subjectId,
+      direction: effDirection,
+      currentChapterId: chapterId,
+      accountId: activeAccount.id,
+      updatedAt: new Date().toISOString(),
+    })
+  }
+
+  /** 个人账号同步账号资料；游客仅在本次调研中修改年级 */
   function handleGradeChange(g: GradeLevel) {
+    setSurveyGrade(g)
     if (!activeAccount.isGuest) updateActiveAccount({ grade: g })
   }
 
@@ -139,8 +154,8 @@ export function SubjectDiagnostic() {
     })
 
     const params: DiagnosticQuizParams = {
-      grade: activeAccount.grade,
-      gradeLabel: GRADE_LABELS[activeAccount.grade],
+      grade: surveyGrade,
+      gradeLabel: GRADE_LABELS[surveyGrade],
       subjectId,
       subjectLabel: SUBJECT_LABELS[subjectId],
       direction: effDirection,
@@ -191,7 +206,7 @@ export function SubjectDiagnostic() {
       id: genId('diag'),
       accountId: activeAccount.id,
       survey: {
-        grade: activeAccount.grade,
+        grade: surveyGrade,
         subjectId,
         direction: effDirection,
         currentChapterId,
@@ -358,7 +373,7 @@ export function SubjectDiagnostic() {
             </label>
             <select
               className="input max-w-xs"
-              value={activeAccount.grade}
+              value={surveyGrade}
               onChange={(e) => handleGradeChange(e.target.value as GradeLevel)}
             >
               {GRADE_GROUPS.map((g) => (
@@ -372,7 +387,7 @@ export function SubjectDiagnostic() {
               ))}
             </select>
             {activeAccount.isGuest && (
-              <p className="mt-1 text-xs text-text-subtle">游客模式使用内置演示身份（本科 大二），可在顶部切换处新建个人账号后修改。</p>
+              <p className="mt-1 text-xs text-text-subtle">游客模式可自由切换本/研年级，本次选择会用于定向出题与诊断报告。</p>
             )}
           </div>
 
@@ -504,7 +519,7 @@ export function SubjectDiagnostic() {
                   <li key={c.id}>
                     <button
                       type="button"
-                      onClick={() => setCurrentChapterId(c.id)}
+                      onClick={() => selectChapter(c.id)}
                       className={`flex w-full items-start justify-between gap-3 rounded-md px-2 py-2.5 text-left transition-colors hover:bg-surface-2 ${
                         isCurrent ? 'bg-accent-soft/60 ring-1 ring-accent-ring' : ''
                       }`}

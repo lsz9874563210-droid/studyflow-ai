@@ -68,7 +68,13 @@ export function savePrefs(prefs: AppPrefs): void {
 /* ---------- 按账号隔离的学习状态 ---------- */
 
 export function loadStudyStore(): StudyDataStore {
-  return loadJSON<StudyDataStore>(LS_STUDY_DATA, {})
+  const store = loadJSON<StudyDataStore>(LS_STUDY_DATA, {})
+  return Object.fromEntries(
+    Object.entries(store).map(([accountId, data]) => [
+      accountId,
+      { ...createEmptyAccountStudyData(), ...data, plansByKey: data.plansByKey ?? {} },
+    ]),
+  )
 }
 
 export function saveStudyStore(store: StudyDataStore): void {

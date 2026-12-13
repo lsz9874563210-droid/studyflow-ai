@@ -1,12 +1,37 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, CalendarDays, Check, Sparkles } from 'lucide-react'
-import { CURRICULUM_LIST } from '@/data/curriculum'
-import { getDemoStudyPlan } from '@/data/demo'
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  GraduationCap,
+  Loader2,
+  Sparkles,
+  Target,
+} from 'lucide-react'
+import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
+import { generateStudyPlan } from '@/services/aiClient'
 import { useApp } from '@/store/AppContext'
-import { GOAL_LABELS, SUBJECT_LABELS } from '@/types/study'
-import type { SubjectId } from '@/types/study'
-import type { StudyTask } from '@/types/study'
+import type { StudyPlanParams } from '@/lib/planner'
+import {
+  ENGLISH_DIRECTION_LABELS,
+  GOAL_LABELS,
+  GRADE_LABELS,
+  SUBJECT_LABELS,
+} from '@/types/study'
+import type {
+  EnglishDirection,
+  GoalLevel,
+  StudyPlan,
+  StudyTask,
+  SubjectId,
+} from '@/types/study'
 
 const TYPE_LABEL: Record<StudyTask['type'], string> = {
   review: '复盘薄弱点',
@@ -20,100 +45,462 @@ const TYPE_STYLE: Record<StudyTask['type'], string> = {
   practice: 'bg-accent-soft text-accent',
 }
 
+type PlanFilter = 'all' | 'pending' | 'review' | 'new_chapter'
+
+const FILTER_OPTIONS: { id: PlanFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'pending', label: '仅看未完成' },
+  { id: 'review', label: '仅看复盘薄弱点' },
+  { id: 'new_chapter', label: '仅看推进新课' },
+]
+
 export function DailyPlan() {
-  const { activeAccount } = useApp()
+  const {
+    activeAccount,
+    getProgress,
+    getKnowledgeNodes,
+    getLatestDiagnostic,
+    getStudyPlan,
+    saveStudyPlan,
+    toggleStudyTask,
+  } = useApp()
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
-  const plan = useMemo(() => (activeAccount.isGuest ? getDemoStudyPlan(subject) : null), [activeAccount.isGuest, subject])
+  const [direction, setDirection] = useState<EnglishDirection>('cet4')
+  const [totalDays, setTotalDays] = useState(7)
+  const [dailyMinutes, setDailyMinutes] = useState(60)
+  const [goal, setGoal] = useState<GoalLevel>('proficient')
+  const [formOpen, setFormOpen] = useState(false)
+  const [filter, setFilter] = useState<PlanFilter>('all')
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [generationError, setGenerationError] = useState<string | null>(null)
+
+  const effDirection = subject === 'english' ? direction : undefined
+  const chapters = useMemo(() => getChapters(subject, effDirection), [subject, effDirection])
+  const progress = getProgress(subject, effDirection)
+  const latest = getLatestDiagnostic(subject, effDirection)
+  const nodes = getKnowledgeNodes(subject, effDirection)
+  const plan = getStudyPlan(subject, effDirection)
+  const currentChapterId = progress?.currentChapterId ?? latest?.survey.currentChapterId ?? null
+  const currentChapter = chapters.find((chapter) => chapter.id === currentChapterId)
+  const weakNodes = nodes
+    .filter((node) => node.isLearned && node.isWeak)
+    .sort((a, b) => a.masteryScore - b.masteryScore)
+  const unlearnedChapters = currentChapter
+    ? chapters.filter((chapter) => chapter.order > currentChapter.order)
+    : chapters
+  const displayGrade = latest?.survey.grade ?? activeAccount.grade
+
+  const completedCount = plan?.tasks.filter((task) => task.completed).length ?? 0
+  const totalTaskCount = plan?.tasks.length ?? 0
+  const completionPercent = totalTaskCount ? Math.round((completedCount / totalTaskCount) * 100) : 0
+
+  async function handleGenerate() {
+    setLoading(true)
+    setGenerationError(null)
+    setNotice(null)
+    const params: StudyPlanParams = {
+      grade: displayGrade,
+      gradeLabel: GRADE_LABELS[displayGrade],
+      subjectId: subject,
+      subjectLabel: SUBJECT_LABELS[subject],
+      direction: effDirection,
+      directionLabel: effDirection ? ENGLISH_DIRECTION_LABELS[effDirection] : undefined,
+      totalDays,
+      dailyMinutes,
+      goal,
+      currentChapterId,
+      currentChapterTitle: currentChapter?.title ?? '尚未设置已学进度',
+      learnedWeakNodes: weakNodes,
+      unlearnedChapters,
+      allChapters: chapters,
+    }
+    try {
+      const nextPlan = await generateStudyPlan(params, activeAccount.aiConfig.deepseek, activeAccount.id)
+      saveStudyPlan(nextPlan)
+      setFormOpen(false)
+      setFilter('all')
+      setNotice(nextPlan.source === 'deepseek' ? 'DeepSeek 专属课表已生成。' : '智能动态课表已生成，每天任务时长已按你的投入自动分配。')
+    } catch (error) {
+      setGenerationError(error instanceof Error ? error.message : '课表生成失败，请重试。')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function handleToggle(task: StudyTask) {
+    if (!plan) return
+    toggleStudyTask(subject, effDirection, task.id)
+    if ((task.type === 'review' || task.type === 'practice') && task.knowledgeId) {
+      if (task.completed) {
+        const delta = task.masteryDeltaApplied ?? 0
+        setNotice(delta > 0 ? `已取消打卡，关联知识点掌握度对称回退 ${delta} 分。` : '已取消打卡，掌握度未发生变化。')
+      } else {
+        const node = nodes.find((item) => item.id === task.knowledgeId)
+        const delta = node ? Math.max(0, Math.min(5, 95 - node.masteryScore)) : 0
+        setNotice(delta > 0 ? `已打卡，${task.knowledgeName ?? '关联知识点'}掌握度 +${delta} 分。` : '已打卡，关联知识点已记录学习状态。')
+      }
+    } else if (task.type === 'new_chapter') {
+      setNotice(task.completed ? '已取消新课打卡，已激活的已学状态会保留。' : '新课打卡完成，相关知识点已标记为已学并同步到首页。')
+    } else {
+      setNotice(task.completed ? '已取消打卡。' : '打卡完成，课表进度已更新。')
+    }
+  }
+
+  function taskVisible(task: StudyTask): boolean {
+    if (filter === 'pending') return !task.completed
+    if (filter === 'review') return task.type === 'review'
+    if (filter === 'new_chapter') return task.type === 'new_chapter'
+    return true
+  }
+
+  const visibleDays = plan
+    ? Array.from({ length: plan.totalDays }, (_, index) => index + 1).filter((day) =>
+        plan.tasks.some((task) => task.dayIndex === day && taskVisible(task)),
+      )
+    : []
 
   return (
     <div className="space-y-6">
-      {activeAccount.isGuest && plan ? (
-        <>
-          <section className="card">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="inline-flex items-center gap-1 text-xs text-warning">
-                  <Sparkles size={12} /> 游客体验模式 · 示例课表
-                </p>
-                <h2 className="mt-1 text-lg font-semibold text-text">{SUBJECT_LABELS[subject]} 学习计划</h2>
-              </div>
-              <div className="flex gap-2">
-                {CURRICULUM_LIST.map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => setSubject(s.id)}
-                    className={`rounded-full border px-3 py-1 text-xs transition-colors ${
-                      subject === s.id
-                        ? 'border-accent bg-accent-soft text-accent'
-                        : 'border-border bg-white text-text-muted hover:bg-surface-2'
-                    }`}
-                  >
-                    {s.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="mt-3 grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-md bg-surface-2 py-2">
-                <div className="text-lg font-bold text-text">{plan.totalDays}</div>
-                <div className="text-xs text-text-subtle">总天数</div>
-              </div>
-              <div className="rounded-md bg-surface-2 py-2">
-                <div className="text-lg font-bold text-text">{plan.dailyMinutes}</div>
-                <div className="text-xs text-text-subtle">每日分钟</div>
-              </div>
-              <div className="rounded-md bg-surface-2 py-2">
-                <div className="text-lg font-bold text-text">{GOAL_LABELS[plan.goal]}</div>
-                <div className="text-xs text-text-subtle">目标程度</div>
-              </div>
-            </div>
-          </section>
+      <section className="card">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="inline-flex items-center gap-1 text-xs text-accent">
+              <CalendarDays size={13} /> 动态排课与每日打卡
+            </p>
+            <h2 className="mt-1 text-lg font-semibold text-text">我的专属每日课表</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {CURRICULUM_LIST.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setSubject(item.id)
+                  setNotice(null)
+                  setFilter('all')
+                }}
+                className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                  subject === item.id
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                }`}
+              >
+                {item.name}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <div className="space-y-3">
-            {Array.from({ length: plan.totalDays }, (_, i) => i + 1).map((day) => {
-              const dayTasks = plan.tasks.filter((t) => t.dayIndex === day)
-              const done = dayTasks.every((t) => t.completed)
-              return (
-                <div key={day} className="card">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs ${done ? 'bg-success-soft text-success' : 'bg-surface-2 text-text-muted'}`}>
-                        {done ? <Check size={13} /> : day}
-                      </span>
-                      <span className="text-sm font-medium text-text">第 {day} 天</span>
-                    </div>
-                    <span className="text-xs text-text-subtle">
-                      {dayTasks.reduce((s, t) => s + t.minutes, 0)} 分钟
-                    </span>
-                  </div>
-                  <ul className="mt-3 space-y-1.5">
-                    {dayTasks.map((t) => (
-                      <li key={t.id} className="flex items-center gap-2 text-sm">
-                        <span className={`chip ${TYPE_STYLE[t.type]}`}>{TYPE_LABEL[t.type]}</span>
-                        <span className={t.completed ? 'text-text-subtle line-through' : 'text-text'}>{t.title}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )
-            })}
+        {subject === 'english' && (
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-border pt-3">
+            {(['cet4', 'cet6', 'ielts'] as EnglishDirection[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => {
+                  setDirection(item)
+                  setNotice(null)
+                  setFilter('all')
+                }}
+                className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+                  direction === item
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-border bg-white text-text-muted hover:bg-surface-2'
+                }`}
+              >
+                {ENGLISH_DIRECTION_LABELS[item]}
+              </button>
+            ))}
           </div>
-        </>
-      ) : (
-        <section className="card flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent">
-            <CalendarDays size={22} />
+        )}
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <SummaryItem icon={<GraduationCap size={15} />} label="学段年级" value={GRADE_LABELS[displayGrade]} />
+          <SummaryItem
+            icon={<BookOpen size={15} />}
+            label="当前进度"
+            value={currentChapter ? `已学至：第 ${currentChapter.order} 章 ${currentChapter.title}` : '尚未摸底'}
+          />
+          <SummaryItem icon={<AlertTriangle size={15} />} label="已识别薄弱点" value={`${weakNodes.length} 个`} />
+          <SummaryItem icon={<Target size={15} />} label="剩余未学章节" value={`${unlearnedChapters.length} 章`} />
+        </div>
+
+        {!latest && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface-2 px-3 py-2 text-xs text-text-muted">
+            <span>尚未完成摸底，可先一键生成入门排课，或去摸底以精准针对薄弱点排课。</span>
+            <Link to="/subject" className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
+              去摸底诊断 <ArrowRight size={12} />
+            </Link>
           </div>
-          <h3 className="mt-3 text-base font-semibold text-text">还没有生成课表</h3>
-          <p className="mx-auto mt-1 max-w-md text-sm text-text-muted">
-            完成摸底诊断后，输入学习天数、每日可用时长与目标程度，系统将结合薄弱点调用 DeepSeek 生成你的专属每日课表。
-          </p>
-          <Link to="/subject" className="btn-primary mt-4">
-            先去摸底 <ArrowRight size={15} />
-          </Link>
+        )}
+      </section>
+
+      {notice && (
+        <div role="status" className="rounded-md border border-success/30 bg-success-soft px-4 py-3 text-sm text-success">
+          {notice}
+        </div>
+      )}
+
+      {plan && (
+        <section className="card">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`chip ${plan.source === 'deepseek' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}>
+                <Sparkles size={12} /> {plan.source === 'deepseek' ? 'DeepSeek 实时定制' : '智能演示排课'}
+              </span>
+              <span className="text-xs text-text-subtle">
+                生成于 {new Date(plan.createdAt).toLocaleDateString('zh-CN')}
+              </span>
+            </div>
+            <button type="button" className="btn-secondary text-xs" onClick={() => setFormOpen((open) => !open)}>
+              {formOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              {formOpen ? '收起排课参数' : '调整参数重新排课'}
+            </button>
+          </div>
         </section>
       )}
+
+      {(!plan || formOpen) && (
+        <section className="card space-y-5">
+          <div>
+            <h3 className="font-semibold text-text">定制排课参数</h3>
+            <p className="mt-1 text-xs text-text-muted">系统会结合当前画像，在修补薄弱点与推进新章节之间动态分配任务。</p>
+          </div>
+
+          <ParameterGroup label="学习总天数（3～30 天）">
+            <div className="flex flex-wrap items-center gap-2">
+              {[7, 14, 21, 30].map((days) => (
+                <ChoiceButton key={days} active={totalDays === days} onClick={() => setTotalDays(days)}>
+                  {days} 天
+                </ChoiceButton>
+              ))}
+              <input
+                aria-label="自定义学习总天数"
+                type="number"
+                min={3}
+                max={30}
+                className="input w-24"
+                value={totalDays}
+                onChange={(event) => setTotalDays(Math.min(30, Math.max(3, Number(event.target.value) || 3)))}
+              />
+            </div>
+          </ParameterGroup>
+
+          <ParameterGroup label="每日投入时长（20～240 分钟）">
+            <div className="flex flex-wrap items-center gap-2">
+              {[30, 60, 90, 120].map((minutes) => (
+                <ChoiceButton key={minutes} active={dailyMinutes === minutes} onClick={() => setDailyMinutes(minutes)}>
+                  {minutes} 分钟
+                </ChoiceButton>
+              ))}
+              <input
+                aria-label="自定义每日投入时长"
+                type="number"
+                min={20}
+                max={240}
+                className="input w-24"
+                value={dailyMinutes}
+                onChange={(event) => setDailyMinutes(Math.min(240, Math.max(20, Number(event.target.value) || 20)))}
+              />
+            </div>
+          </ParameterGroup>
+
+          <ParameterGroup label="目标掌握程度">
+            <div className="grid gap-2 sm:grid-cols-3">
+              {(['pass', 'proficient', 'master'] as GoalLevel[]).map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setGoal(item)}
+                  className={`rounded-md border px-4 py-3 text-left text-sm transition-colors ${
+                    goal === item
+                      ? 'border-accent bg-accent-soft text-accent'
+                      : 'border-border bg-white text-text hover:bg-surface-2'
+                  }`}
+                >
+                  <Target size={15} className="mb-1" />
+                  {GOAL_LABELS[item]}
+                </button>
+              ))}
+            </div>
+          </ParameterGroup>
+
+          {generationError && <p className="text-sm text-danger">{generationError}</p>}
+          <button type="button" className="btn-primary w-full sm:w-auto" disabled={loading} onClick={handleGenerate}>
+            {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {loading ? '正在生成专属课表…' : plan ? '按新参数重新生成课表' : '生成专属每日课表'}
+          </button>
+        </section>
+      )}
+
+      {plan && (
+        <PlanBoard
+          plan={plan}
+          completedCount={completedCount}
+          completionPercent={completionPercent}
+          filter={filter}
+          visibleDays={visibleDays}
+          onFilterChange={setFilter}
+          taskVisible={taskVisible}
+          onToggle={handleToggle}
+        />
+      )}
     </div>
+  )
+}
+
+function SummaryItem({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-surface-2 px-3 py-2.5">
+      <div className="flex items-center gap-1.5 text-xs text-text-subtle">
+        {icon} {label}
+      </div>
+      <div className="mt-1 text-sm font-medium text-text">{value}</div>
+    </div>
+  )
+}
+
+function ParameterGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="label">{label}</label>
+      {children}
+    </div>
+  )
+}
+
+function ChoiceButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-full border px-3.5 py-1.5 text-sm transition-colors ${
+        active ? 'border-accent bg-accent-soft text-accent' : 'border-border bg-white text-text-muted hover:bg-surface-2'
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
+
+function PlanBoard({
+  plan,
+  completedCount,
+  completionPercent,
+  filter,
+  visibleDays,
+  onFilterChange,
+  taskVisible,
+  onToggle,
+}: {
+  plan: StudyPlan
+  completedCount: number
+  completionPercent: number
+  filter: PlanFilter
+  visibleDays: number[]
+  onFilterChange: (filter: PlanFilter) => void
+  taskVisible: (task: StudyTask) => boolean
+  onToggle: (task: StudyTask) => void
+}) {
+  return (
+    <>
+      <section className="card">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-text">课表总进度</h3>
+            <p className="mt-1 text-xs text-text-subtle">
+              {plan.totalDays} 天 · 每日 {plan.dailyMinutes} 分钟 · {GOAL_LABELS[plan.goal]}
+            </p>
+          </div>
+          <div className="text-sm text-text-muted">
+            已完成 <span className="font-semibold text-text">{completedCount}</span> / {plan.tasks.length} 项
+            <span className="ml-2 font-semibold text-accent">{completionPercent}%</span>
+          </div>
+        </div>
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
+          <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${completionPercent}%` }} />
+        </div>
+        {plan.strategyNote && <p className="mt-3 text-sm leading-relaxed text-text-muted">{plan.strategyNote}</p>}
+      </section>
+
+      <div className="flex flex-wrap gap-2">
+        {FILTER_OPTIONS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onFilterChange(item.id)}
+            className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+              filter === item.id
+                ? 'border-accent bg-accent-soft text-accent'
+                : 'border-border bg-white text-text-muted hover:bg-surface-2'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-3">
+        {visibleDays.map((day) => {
+          const allDayTasks = plan.tasks.filter((task) => task.dayIndex === day)
+          const dayTasks = allDayTasks.filter(taskVisible)
+          const dayDone = allDayTasks.length > 0 && allDayTasks.every((task) => task.completed)
+          return (
+            <section key={day} className="card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className={`flex h-7 w-7 items-center justify-center rounded-full text-xs ${dayDone ? 'bg-success-soft text-success' : 'bg-surface-2 text-text-muted'}`}>
+                    {dayDone ? <Check size={14} /> : day}
+                  </span>
+                  <h3 className="text-sm font-semibold text-text">第 {day} 天</h3>
+                  {dayDone && <span className="chip bg-success-soft text-success">已完成</span>}
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs text-text-subtle">
+                  <Clock size={12} /> {allDayTasks.reduce((sum, task) => sum + task.minutes, 0)} 分钟
+                </span>
+              </div>
+              <ul className="mt-4 space-y-3">
+                {dayTasks.map((task) => (
+                  <li key={task.id} className="flex items-start gap-3 rounded-md border border-border p-3">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={task.completed}
+                      aria-label={`${task.completed ? '取消' : '完成'}打卡：${task.title}`}
+                      onClick={() => onToggle(task)}
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                        task.completed ? 'border-success bg-success text-white' : 'border-border-strong bg-white hover:border-accent'
+                      }`}
+                    >
+                      {task.completed && <Check size={13} />}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`chip ${TYPE_STYLE[task.type]}`}>{TYPE_LABEL[task.type]}</span>
+                        <span className="text-xs text-text-subtle">{task.minutes} 分钟</span>
+                      </div>
+                      <div className={`mt-1.5 text-sm font-medium ${task.completed ? 'text-text-subtle line-through' : 'text-text'}`}>
+                        {task.title}
+                      </div>
+                      {(task.knowledgeName || task.chapterTitle) && (
+                        <div className="mt-1 text-xs text-text-subtle">
+                          {task.knowledgeName ? `知识点：${task.knowledgeName}` : `章节：${task.chapterTitle}`}
+                        </div>
+                      )}
+                      {task.description && <p className={`mt-1 text-xs leading-relaxed ${task.completed ? 'text-text-subtle' : 'text-text-muted'}`}>{task.description}</p>}
+                    </div>
+                    {task.completed && <CheckCircle2 size={17} className="shrink-0 text-success" />}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
+        })}
+        {visibleDays.length === 0 && (
+          <section className="card text-center text-sm text-text-muted">当前筛选条件下暂无任务。</section>
+        )}
+      </div>
+    </>
   )
 }

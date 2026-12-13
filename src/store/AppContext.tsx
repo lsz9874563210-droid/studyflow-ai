@@ -8,8 +8,8 @@ import {
   type ReactNode,
 } from 'react'
 import { createAccount, createGuestAccount } from '@/data/defaults'
-import { progressKey } from '@/data/curriculum'
-import { getDemoMastery } from '@/data/demo'
+import { getAllKnowledge, progressKey } from '@/data/curriculum'
+import { getDemoMastery, getDemoStudyPlan } from '@/data/demo'
 import {
   loadAccountStore,
   loadStudyStore,
@@ -27,6 +27,7 @@ import type {
   GradeLevel,
   KnowledgeNode,
   LearningProgress,
+  StudyPlan,
   SubjectId,
 } from '@/types/study'
 import type { StudyDataStore } from '@/lib/storage'
@@ -49,6 +50,13 @@ interface AppContextValue {
     subjectId: SubjectId,
     direction?: EnglishDirection,
   ) => DiagnosticResult | null
+  getStudyPlan: (subjectId: SubjectId, direction?: EnglishDirection) => StudyPlan | null
+  saveStudyPlan: (plan: StudyPlan) => void
+  toggleStudyTask: (
+    subjectId: SubjectId,
+    direction: EnglishDirection | undefined,
+    taskId: string,
+  ) => void
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -118,6 +126,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const activeAccountId =
         prev.activeAccountId === id ? 'guest' : prev.activeAccountId
       return { activeAccountId, accounts }
+    })
+    setStudyStore((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
     })
   }, [])
 
@@ -213,6 +226,121 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [currentStudy],
   )
 
+  const getStudyPlan = useCallback(
+    (subjectId: SubjectId, direction?: EnglishDirection): StudyPlan | null => {
+      const key = progressKey(subjectId, direction)
+      const persisted = currentStudy().plansByKey[key]
+      if (persisted) return persisted
+      if (activeAccount.isGuest) return getDemoStudyPlan(subjectId, direction)
+      return null
+    },
+    [currentStudy, activeAccount.isGuest],
+  )
+
+  const saveStudyPlan = useCallback(
+    (plan: StudyPlan) => {
+      updateCurrentStudy((data) => {
+        const key = progressKey(plan.subjectId, plan.direction)
+        return {
+          ...data,
+          plansByKey: {
+            ...(data.plansByKey ?? {}),
+            [key]: { ...plan, accountId: activeAccount.id },
+          },
+        }
+      })
+    },
+    [updateCurrentStudy, activeAccount.id],
+  )
+
+  const toggleStudyTask = useCallback(
+    (subjectId: SubjectId, direction: EnglishDirection | undefined, taskId: string) => {
+      updateCurrentStudy((data) => {
+        const key = progressKey(subjectId, direction)
+        const plan =
+          data.plansByKey?.[key] ??
+          (activeAccount.isGuest ? getDemoStudyPlan(subjectId, direction) : null)
+        const task = plan?.tasks.find((item) => item.id === taskId)
+        if (!plan || !task) return data
+
+        const completing = !task.completed
+        const now = new Date().toISOString()
+        const shouldUpdateNodes = Boolean(
+          ((task.type === 'review' || task.type === 'practice') && task.knowledgeId) ||
+            (task.type === 'new_chapter' && completing && task.chapterId),
+        )
+        let nextNodes: KnowledgeNode[] | undefined = data.knowledgeByKey[key]
+        let completionDelta = 0
+
+        if (shouldUpdateNodes) {
+          const baseNodes =
+            nextNodes ??
+            (activeAccount.isGuest
+              ? getDemoMastery(subjectId, direction)
+              : getAllKnowledge(subjectId, direction))
+          nextNodes = [...baseNodes]
+        }
+
+        if ((task.type === 'review' || task.type === 'practice') && task.knowledgeId && nextNodes) {
+          const nodeIndex = nextNodes.findIndex((node) => node.id === task.knowledgeId)
+          if (nodeIndex >= 0) {
+            const node = nextNodes[nodeIndex]
+            const previousDelta = task.masteryDeltaApplied ?? 0
+            completionDelta = completing ? Math.max(0, Math.min(5, 95 - node.masteryScore)) : 0
+            const masteryScore = completing
+              ? Math.min(95, node.masteryScore + completionDelta)
+              : Math.max(0, node.masteryScore - previousDelta)
+            nextNodes[nodeIndex] = {
+              ...node,
+              masteryScore,
+              isWeak: masteryScore < 60,
+              ...(completing ? { lastPracticedAt: now } : {}),
+            }
+          }
+        }
+
+        if (task.type === 'new_chapter' && completing && task.chapterId && nextNodes) {
+          // 新课完成代表学习事实已发生；取消打卡保留已学状态，行为清晰且不会误删已学进度。
+          nextNodes = nextNodes.map((node) =>
+            node.chapterId === task.chapterId && !node.isLearned
+              ? {
+                  ...node,
+                  isLearned: true,
+                  masteryScore: 60,
+                  isWeak: false,
+                  lastPracticedAt: now,
+                }
+              : node,
+          )
+        }
+
+        const updatedPlan: StudyPlan = {
+          ...plan,
+          tasks: plan.tasks.map((item) =>
+            item.id === taskId
+              ? {
+                  ...item,
+                  completed: completing,
+                  ...((item.type === 'review' || item.type === 'practice') && item.knowledgeId
+                    ? { masteryDeltaApplied: completing ? completionDelta : 0 }
+                    : {}),
+                }
+              : item,
+          ),
+        }
+
+        return {
+          ...data,
+          plansByKey: { ...(data.plansByKey ?? {}), [key]: updatedPlan },
+          ...(nextNodes
+            ? { knowledgeByKey: { ...data.knowledgeByKey, [key]: nextNodes } }
+            : {}),
+        }
+      })
+    },
+    [updateCurrentStudy, activeAccount.isGuest],
+  )
+
   const value = useMemo<AppContextValue>(
     () => ({
       activeAccount,
@@ -227,6 +355,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getKnowledgeNodes,
       saveDiagnosticResult,
       getLatestDiagnostic,
+      getStudyPlan,
+      saveStudyPlan,
+      toggleStudyTask,
     }),
     [
       activeAccount,
@@ -241,6 +372,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getKnowledgeNodes,
       saveDiagnosticResult,
       getLatestDiagnostic,
+      getStudyPlan,
+      saveStudyPlan,
+      toggleStudyTask,
     ],
   )
 

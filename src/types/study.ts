@@ -226,6 +226,14 @@ export interface StudyTask {
   chapterId?: string
   /** 关联知识点 id */
   knowledgeId?: string
+  /** 关联章节名称 */
+  chapterTitle?: string
+  /** 关联知识点名称 */
+  knowledgeName?: string
+  /** 一句话具体学习建议 */
+  description?: string
+  /** 本次打卡实际反哺的掌握度分值，取消打卡时据此对称回退 */
+  masteryDeltaApplied?: number
   /** 计划时长（分钟） */
   minutes: number
   /** 是否已打卡完成 */
@@ -241,6 +249,12 @@ export interface StudyPlan {
   dailyMinutes: number
   goal: GoalLevel
   tasks: StudyTask[]
+  /** 课表来源 */
+  source?: 'deepseek' | 'demo'
+  /** 排课策略说明 */
+  strategyNote?: string
+  /** 排课时的已学进度基准 */
+  currentChapterTitle?: string
   createdAt: string
 }
 
@@ -299,11 +313,13 @@ export interface LectureNote {
 export interface AccountStudyData {
   progressByKey: Record<string, LearningProgress>
   knowledgeByKey: Record<string, KnowledgeNode[]>
+  /** 每个学科 / 英语子方向的最新课表 */
+  plansByKey: Record<string, StudyPlan>
   diagnostics: DiagnosticResult[]
 }
 
 export function createEmptyAccountStudyData(): AccountStudyData {
-  return { progressByKey: {}, knowledgeByKey: {}, diagnostics: [] }
+  return { progressByKey: {}, knowledgeByKey: {}, plansByKey: {}, diagnostics: [] }
 }
 
 /* ===================== 本地账号存储 ===================== */

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRight,
+  CalendarDays,
+  Check,
   CheckCircle2,
   Sparkles,
 } from 'lucide-react'
@@ -42,7 +44,14 @@ function MasteryRing({ score }: { score: number }) {
 }
 
 export function Overview() {
-  const { activeAccount, getKnowledgeNodes, getProgress, getLatestDiagnostic } = useApp()
+  const {
+    activeAccount,
+    getKnowledgeNodes,
+    getProgress,
+    getLatestDiagnostic,
+    getStudyPlan,
+    toggleStudyTask,
+  } = useApp()
   const [subject, setSubject] = useState<SubjectId>('advanced_math')
   const [engDirection, setEngDirection] = useState<EnglishDirection>('cet4')
 
@@ -71,6 +80,12 @@ export function Overview() {
 
   const isDemo = activeAccount.isGuest && !hasDiagnostic
   const showGuide = !activeAccount.isGuest && learned.length === 0
+  const plan = getStudyPlan(subject, effDirection)
+  const planCompletedCount = plan?.tasks.filter((task) => task.completed).length ?? 0
+  const planPercent = plan?.tasks.length
+    ? Math.round((planCompletedCount / plan.tasks.length) * 100)
+    : 0
+  const nextTasks = plan?.tasks.filter((task) => !task.completed).slice(0, 3) ?? []
 
   return (
     <div className="space-y-6">
@@ -222,6 +237,70 @@ export function Overview() {
           </section>
         </>
       )}
+
+      <section className="card">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="inline-flex items-center gap-2 font-semibold text-text">
+              <CalendarDays size={17} className="text-accent" /> 当前学习计划与今日打卡
+            </h3>
+            <p className="mt-1 text-xs text-text-subtle">
+              {SUBJECT_LABELS[subject]}{effDirection ? ` · ${ENGLISH_DIRECTION_LABELS[effDirection]}` : ''}
+            </p>
+          </div>
+          {plan && (
+            <Link to="/plan" className="btn-ghost text-xs">
+              查看完整课表 <ArrowRight size={13} />
+            </Link>
+          )}
+        </div>
+
+        {plan ? (
+          <>
+            <div className="mt-4 flex items-center justify-between text-sm text-text-muted">
+              <span>已完成 {planCompletedCount} / {plan.tasks.length} 项任务</span>
+              <span className="font-semibold text-accent">{planPercent}%</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-2">
+              <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${planPercent}%` }} />
+            </div>
+            {plan.strategyNote && <p className="mt-3 text-xs leading-relaxed text-text-muted">{plan.strategyNote}</p>}
+            <div className="mt-4 border-t border-border pt-3">
+              <div className="text-xs font-medium text-text-subtle">下一批待完成任务</div>
+              {nextTasks.length > 0 ? (
+                <ul className="mt-2 space-y-2">
+                  {nextTasks.map((task) => (
+                    <li key={task.id} className="flex items-center gap-3 rounded-md bg-surface-2 px-3 py-2.5">
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={task.completed}
+                        aria-label={`完成打卡：${task.title}`}
+                        onClick={() => toggleStudyTask(subject, effDirection, task.id)}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border-strong bg-white hover:border-accent"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-text">第 {task.dayIndex} 天 · {task.title}</div>
+                        {task.knowledgeName && <div className="mt-0.5 truncate text-xs text-text-subtle">{task.knowledgeName}</div>}
+                      </div>
+                      <span className="shrink-0 text-xs text-text-subtle">{task.minutes} 分钟</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 inline-flex items-center gap-1 text-sm text-success">
+                  <Check size={14} /> 全部任务已完成，保持当前节奏。
+                </p>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md bg-surface-2 px-4 py-3">
+            <p className="text-sm text-text-muted">还没有当前学科的课表，按你的画像与时间一键生成。</p>
+            <Link to="/plan" className="btn-primary text-xs">去定制专属课表</Link>
+          </div>
+        )}
+      </section>
     </div>
   )
 }

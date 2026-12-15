@@ -27,6 +27,7 @@ import {
 import { MathText } from '@/components/Math'
 import { HandwritingPad, type HandwritingPadHandle } from '@/components/HandwritingPad'
 import { AiTutorDrawer } from '@/components/AiTutorDrawer'
+import { BilibiliRecommend } from '@/components/BilibiliRecommend'
 import { FreeReviewBadge, QuotaCostHint, QuotaExhaustedBanner } from '@/components/QuotaHint'
 import { CURRICULUM_LIST, getAllKnowledge, getChapters } from '@/data/curriculum'
 import { genId } from '@/data/defaults'
@@ -127,6 +128,9 @@ interface QuestionCardProps {
   rechecking: boolean
   recheckConclusion?: string
   deepseekConfig: ModelConfig
+  /** 当前学科与子方向（B 站推荐用） */
+  subjectId: SubjectId
+  direction?: EnglishDirection
 }
 
 function QuestionCard({
@@ -154,6 +158,8 @@ function QuestionCard({
   rechecking,
   recheckConclusion,
   deepseekConfig,
+  subjectId,
+  direction,
 }: QuestionCardProps) {
   const grade = state.grade
   const aiErrorType =
@@ -272,6 +278,17 @@ function QuestionCard({
                 </div>
                 <MathText text={question.explanation} />
               </div>
+              {!state.correct && (
+                <BilibiliRecommend
+                  compact
+                  limit={1}
+                  subjectId={subjectId}
+                  direction={direction}
+                  knowledgeName={question.knowledgeName}
+                  chapterTitle={question.chapterTitle}
+                  errorType={effectiveErrorType}
+                />
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -540,6 +557,18 @@ function QuestionCard({
                   </>
                 )}
               </div>
+
+              {isWrong && (
+                <BilibiliRecommend
+                  compact
+                  limit={1}
+                  subjectId={subjectId}
+                  direction={direction}
+                  knowledgeName={question.knowledgeName}
+                  chapterTitle={question.chapterTitle}
+                  errorType={effectiveErrorType}
+                />
+              )}
 
               {grade.isDemo && (
                 <p className="text-xs leading-relaxed text-text-subtle">
@@ -1463,6 +1492,8 @@ export function QuizMe() {
       rechecking={Boolean(recheckIds[question.id])}
       recheckConclusion={recheckResults[question.id]}
       deepseekConfig={activeAccount.aiConfig.deepseek}
+      subjectId={subject}
+      direction={effDirection}
     />
   )
 

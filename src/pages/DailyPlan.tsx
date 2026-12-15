@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  ExternalLink,
   GraduationCap,
   Loader2,
   Sparkles,
@@ -18,6 +19,8 @@ import {
 import { CURRICULUM_LIST, getChapters } from '@/data/curriculum'
 import { generateStudyPlan } from '@/services/aiClient'
 import { useApp } from '@/store/appContext'
+import { buildBilibiliSearchUrl } from '@/lib/bilibili'
+import { bilibiliSubjectKeyword } from '@/data/bilibiliCourses'
 import { effectiveDailyMinutes, effectiveTotalDays, examCountdownDays, rolloverUnfinishedTasks } from '@/lib/planner'
 import type { StudyPlanParams } from '@/lib/planner'
 import { getPublicQuotaSnapshot } from '@/lib/publicQuota'
@@ -553,6 +556,8 @@ export function DailyPlan() {
       {plan && (
         <PlanBoard
           plan={plan}
+          subjectId={subject}
+          direction={effDirection}
           completedCount={completedCount}
           completionPercent={completionPercent}
           filter={filter}
@@ -602,6 +607,8 @@ function ChoiceButton({ active, onClick, children }: { active: boolean; onClick:
 
 function PlanBoard({
   plan,
+  subjectId,
+  direction,
   completedCount,
   completionPercent,
   filter,
@@ -611,6 +618,8 @@ function PlanBoard({
   onToggle,
 }: {
   plan: StudyPlan
+  subjectId: SubjectId
+  direction?: EnglishDirection
   completedCount: number
   completionPercent: number
   filter: PlanFilter
@@ -705,6 +714,18 @@ function PlanBoard({
                         </div>
                       )}
                       {task.description && <p className={`mt-1 text-xs leading-relaxed ${task.completed ? 'text-text-subtle' : 'text-text-muted'}`}>{task.description}</p>}
+                      {(task.type === 'review' || task.type === 'new_chapter') && (
+                        <a
+                          href={buildBilibiliSearchUrl(
+                            `${bilibiliSubjectKeyword(subjectId, direction)} ${task.knowledgeName ?? task.chapterTitle ?? task.title}`,
+                          )}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                        >
+                          <ExternalLink size={11} /> 看 B 站网课 ↗
+                        </a>
+                      )}
                     </div>
                     {task.completed && <CheckCircle2 size={17} className="shrink-0 text-success" />}
                   </li>

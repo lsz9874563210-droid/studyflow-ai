@@ -414,6 +414,25 @@ export interface MistakeRecord {
 
 /* ===================== 课堂笔记 ===================== */
 
+/**
+ * B 站学习视频引用（V1.2.4 边看边记）。
+ * 只保存官方外链所需的最小信息：不保存音视频流、不保存字幕、不做任何接口抓取。
+ */
+export interface BilibiliVideoRef {
+  /** 标准 BV 号（BV + 10 位字母数字） */
+  bvid: string
+  /** 分集号（P），默认 1 */
+  page: number
+  /** 起始播放秒数（可选） */
+  startSeconds?: number
+  /** 规范化的 B 站原页链接 */
+  url: string
+  /** B 站官方标准外链嵌入地址 */
+  embedUrl: string
+  /** 学生自填或从分享文案提取的标题（可选） */
+  title?: string
+}
+
 /** 结构化公式速查卡片 */
 export interface FormulaItem {
   /** 公式 / 结构名称 */
@@ -448,6 +467,8 @@ export interface LectureNote {
   chapterId?: string
   /** 关联章节名称 */
   chapterTitle?: string
+  /** 关联的 B 站学习视频（边看边记，可选） */
+  bilibiliVideo?: BilibiliVideoRef
   /** 总结来源：个人 DeepSeek Key / 公共免费体验通道 / 本地演示 */
   sourceType?: 'deepseek' | 'public' | 'demo'
   createdAt: string

@@ -4,6 +4,7 @@
  * 可一键发起针对薄弱 / 任意知识点的专项练习。
  */
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ChevronRight, Lock, Target, X } from 'lucide-react'
 import { getChapters } from '@/data/curriculum'
 import { MASTERY_LEVEL_LABELS } from '@/types/study'
@@ -12,6 +13,7 @@ import { useApp } from '@/store/appContext'
 import { buildLearnerProfile } from '@/lib/learnerProfile'
 import { ERROR_TYPE_CONFIG, errorTypeLabel } from '@/lib/errorTypes'
 import { MathText } from '@/components/Math'
+import { BilibiliRecommend } from '@/components/BilibiliRecommend'
 
 const LEVEL_STYLE: Record<MasteryLevel, string> = {
   unassessed: 'bg-surface-2 text-text-muted',
@@ -55,6 +57,7 @@ export interface KnowledgeMapProps {
 
 export function KnowledgeMap({ subjectId, direction, onPracticeNode, compact }: KnowledgeMapProps) {
   const { getKnowledgeNodes, getAttempts, getMistakes } = useApp()
+  const navigate = useNavigate()
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
   const chapters = useMemo(() => getChapters(subjectId, direction), [subjectId, direction])
@@ -340,6 +343,22 @@ export function KnowledgeMap({ subjectId, direction, onPracticeNode, compact }: 
                   这个知识点还没学到，先按课表推进到这里吧。
                 </div>
               )}
+
+              {/* V1.2.4：配套 B 站网课推荐（优先已存同章节视频，其次精准站内检索） */}
+              <BilibiliRecommend
+                subjectId={subjectId}
+                direction={direction}
+                knowledgeName={selected.name}
+                chapterTitle={chapterTitleById.get(selected.chapterId)}
+                onImportVideo={() => {
+                  const chapterTitle = chapterTitleById.get(selected.chapterId)
+                  const params = new URLSearchParams({ tab: 'lecture', subject: subjectId })
+                  if (direction) params.set('direction', direction)
+                  if (chapterTitle) params.set('chapter', chapterTitle)
+                  setSelectedId(null)
+                  navigate(`/mistakes?${params.toString()}`)
+                }}
+              />
             </div>
           </div>
         </div>

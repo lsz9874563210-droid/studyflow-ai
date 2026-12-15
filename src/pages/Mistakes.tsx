@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Copy,
+  ExternalLink,
   FileImage,
   FileText,
   ImagePlus,
@@ -12,6 +16,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Video,
   Wand2,
   X,
 } from 'lucide-react'
@@ -22,9 +27,17 @@ import { getDemoLectureText } from '@/data/module4Demo'
 import { compressImageFile, createDemoMistakeImage } from '@/lib/imageUtils'
 import { getMediaImage } from '@/lib/mediaDb'
 import { cleanSubtitle, MAX_LECTURE_CHARS, readSubtitleFile } from '@/lib/subtitle'
+import {
+  buildBilibiliVideoRef,
+  formatTimestamp,
+  parseBilibiliInput,
+  parseTimestampText,
+} from '@/lib/bilibili'
+import { getSubjectBilibiliPlaylists } from '@/data/bilibiliCourses'
 import { analyzeMistakeImage, generateLectureQuiz, summarizeLectureText } from '@/services/aiClient'
 import type { LectureSummaryResult } from '@/services/aiClient'
 import { MathText } from '@/components/Math'
+import { BilibiliRecommend } from '@/components/BilibiliRecommend'
 import { FreeReviewBadge, QuotaCostHint } from '@/components/QuotaHint'
 import { useApp } from '@/store/appContext'
 import {
@@ -33,6 +46,7 @@ import {
   SUBJECT_LABELS,
 } from '@/types/study'
 import type {
+  BilibiliVideoRef,
   EnglishDirection,
   ErrorType,
   LectureNote,
@@ -72,13 +86,26 @@ export function Mistakes() {
     saveQuizDraft,
   } = useApp()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
 
-  const [subject, setSubject] = useState<SubjectId>('advanced_math')
-  const [direction, setDirection] = useState<EnglishDirection>('cet4')
-  const [tab, setTab] = useState<WorkspaceTab>('mistakes')
+  /** 深链参数（组件在 search 变化时由路由层重新挂载，因此可直接作为初始值） */
+  const initialTab: WorkspaceTab = searchParams.get('tab') === 'lecture' ? 'lecture' : 'mistakes'
+  const subjectParam = searchParams.get('subject')
+  const initialSubject: SubjectId =
+    subjectParam === 'finance' || subjectParam === 'english' ? subjectParam : 'advanced_math'
+  const directionParam = searchParams.get('direction')
+  const initialDirection: EnglishDirection =
+    directionParam === 'cet6' || directionParam === 'ielts' ? directionParam : 'cet4'
+
+  const [subject, setSubject] = useState<SubjectId>(initialSubject)
+  const [direction, setDirection] = useState<EnglishDirection>(initialDirection)
+  const [tab, setTab] = useState<WorkspaceTab>(initialTab)
 
   const effDirection = subject === 'english' ? direction : undefined
   const chapters = useMemo(() => getChapters(subject, effDirection), [subject, effDirection])
+  /** 深链里的章节标题按当前大纲回填为章节 id */
+  const initialChapterId =
+    chapters.find((chapter) => chapter.title === searchParams.get('chapter'))?.id ?? ''
   const displayGrade =
     getLatestDiagnostic(subject, effDirection)?.survey.grade ?? activeAccount.grade
 
@@ -141,7 +168,7 @@ export function Mistakes() {
   const lectureFileRef = useRef<HTMLInputElement>(null)
   const [lectureText, setLectureText] = useState('')
   const [lectureSource, setLectureSource] = useState('粘贴网课笔记')
-  const [lectureChapterId, setLectureChapterId] = useState('')
+  const [lectureChapterId, setLectureChapterId] = useState(initialChapterId)
   const [summarizing, setSummarizing] = useState(false)
   const [summary, setSummary] = useState<LectureSummaryResult | null>(null)
   const [lectureError, setLectureError] = useState<string | null>(null)
@@ -149,6 +176,94 @@ export function Mistakes() {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
   const [truncatedHint, setTruncatedHint] = useState(false)
   const [lectureQuizLoading, setLectureQuizLoading] = useState(false)
+
+  /* ---------------- V1.2.4：B 站网课联动（边看边记） ---------------- */
+  /** 深链直达：/mistakes?tab=lecture&bvid=...&p=...&t=...&chapter=... */
+  const initialVideo = useMemo(() => {
+    const bvid = searchParams.get('bvid')
+    if (!bvid) return null
+    return parseBilibiliInput(
+      `${bvid}?p=${searchParams.get('p') ?? '1'}${searchParams.get('t') ? `&t=${searchParams.get('t')}` : ''}`,
+    )
+  }, [searchParams])
+  const [bilibiliInput, setBilibiliInput] = useState('')
+  const [bilibiliVideo, setBilibiliVideo] = useState<BilibiliVideoRef | null>(
+    initialVideo?.ok ? initialVideo.video ?? null : null,
+  )
+  const [bilibiliError, setBilibiliError] = useState<string | null>(
+    initialVideo && !initialVideo.ok
+      ? initialVideo.error ?? '链接中的 B 站视频无法识别，请重新粘贴完整链接。'
+      : null,
+  )
+  const [bilibiliNotice, setBilibiliNotice] = useState<string | null>(
+    initialVideo?.ok && initialVideo.video
+      ? `已从链接恢复 B 站视频 ${initialVideo.video.bvid}（第 ${initialVideo.video.page} 集），可继续边看边记。`
+      : null,
+  )
+  const [timeInput, setTimeInput] = useState('')
+  const [timeError, setTimeError] = useState<string | null>(null)
+  const bilibiliPlaylists = useMemo(
+    () => getSubjectBilibiliPlaylists(subject, effDirection),
+    [subject, effDirection],
+  )
+
+  function handleLoadBilibiliVideo() {
+    const parsed = parseBilibiliInput(bilibiliInput)
+    if (!parsed.ok || !parsed.video) {
+      setBilibiliError(parsed.error ?? '视频链接解析失败，请检查后重试。')
+      setBilibiliNotice(null)
+      return
+    }
+    setBilibiliVideo(parsed.video)
+    setBilibiliInput('')
+    setBilibiliError(null)
+    setBilibiliNotice(
+      parsed.video.title
+        ? `已载入${parsed.video.title}（第 ${parsed.video.page} 集），可边看边记。`
+        : `已载入 B 站视频 ${parsed.video.bvid}（第 ${parsed.video.page} 集），可边看边记。`,
+    )
+  }
+
+  function changeBilibiliPage(delta: number) {
+    setBilibiliVideo((prev) => {
+      if (!prev) return prev
+      return (
+        buildBilibiliVideoRef({
+          bvid: prev.bvid,
+          page: prev.page + delta,
+          title: prev.title,
+        }) ?? prev
+      )
+    })
+  }
+
+  /** 时间点笔记：插入 [mm:ss] 标记，并可让播放器从该秒开始定位 */
+  function handleTimestamp(seek: boolean) {
+    const seconds = parseTimestampText(timeInput)
+    if (seconds === null) {
+      setTimeError('时间点格式不正确，请输入 05:20、1:02:15 或 125（秒）。')
+      return
+    }
+    if (seek && !bilibiliVideo) {
+      setTimeError('请先导入 B 站学习视频，再使用定位播放。')
+      return
+    }
+    setTimeError(null)
+    const label = formatTimestamp(seconds)
+    setLectureText((prev) => `${prev}${prev && !prev.endsWith('\n') ? '\n' : ''}[${label}] `)
+    if (seek && bilibiliVideo) {
+      const next = buildBilibiliVideoRef({
+        bvid: bilibiliVideo.bvid,
+        page: bilibiliVideo.page,
+        startSeconds: seconds,
+        title: bilibiliVideo.title,
+      })
+      if (next) setBilibiliVideo(next)
+      setBilibiliNotice(`已插入 [${label}] 时间点，并让播放器从该时间点开始播放。`)
+    } else {
+      setBilibiliNotice(`已在笔记末尾插入时间点标记 [${label}]。`)
+    }
+  }
 
   /** 课堂讲义直出 3 道巩固题：按章节知识点（未关联章节时回退首章）生成并写入草稿 */
   async function handleLectureQuiz(source: {
@@ -232,6 +347,10 @@ export function Mistakes() {
     setLectureNotice(null)
     setLectureChapterId('')
     setTruncatedHint(false)
+    setBilibiliInput('')
+    setBilibiliError(null)
+    setBilibiliNotice(null)
+    setTimeError(null)
   }
 
   function selectSubject(id: SubjectId) {
@@ -409,7 +528,11 @@ export function Mistakes() {
   async function handleSummarize() {
     const cleaned = cleanSubtitle(lectureText)
     if (cleaned.text.length < 40) {
-      setLectureError('课堂文本太短，请至少提供几十字的内容再提炼。')
+      setLectureError(
+        bilibiliVideo
+          ? '已关联 B 站视频。请先粘贴网课字幕或手记要点（至少几十字）再提炼，才能生成知识大纲与公式速查卡。'
+          : '课堂文本太短，请至少提供几十字的内容再提炼。',
+      )
       return
     }
     setSummarizing(true)
@@ -441,7 +564,7 @@ export function Mistakes() {
         accountId: activeAccount.id,
         subjectId: subject,
         direction: effDirection,
-        title: result.title,
+        title: result.title || bilibiliVideo?.title,
         source: lectureSource.trim() || '粘贴网课笔记',
         rawText: cleaned.text,
         outline: result.outline,
@@ -450,6 +573,7 @@ export function Mistakes() {
         highFreqPoints: result.highFreqPoints,
         chapterId: result.chapterId,
         chapterTitle: chapters.find((chapter) => chapter.id === result.chapterId)?.title,
+        bilibiliVideo: bilibiliVideo ?? undefined,
         sourceType: result.sourceType,
         createdAt: new Date().toISOString(),
       }
@@ -495,7 +619,14 @@ export function Mistakes() {
       highFreqPoints: note.highFreqPoints,
       sourceType: note.sourceType ?? 'demo',
     })
-    setLectureNotice('已载入历史总结，可继续复制公式或删除记录。')
+    setLectureChapterId(note.chapterId ?? '')
+    setBilibiliVideo(note.bilibiliVideo ?? null)
+    setBilibiliError(null)
+    setBilibiliNotice(
+      note.bilibiliVideo
+        ? `已载入历史总结，并恢复 B 站视频 ${note.bilibiliVideo.bvid}（第 ${note.bilibiliVideo.page} 集）。`
+        : '已载入历史总结，可继续复制公式或删除记录。',
+    )
   }
 
   return (
@@ -938,6 +1069,25 @@ export function Mistakes() {
                           </button>
                         )}
                       </div>
+                      {record.knowledgeIds[0] && (
+                        <div className="mt-2">
+                          <BilibiliRecommend
+                            compact
+                            limit={1}
+                            subjectId={subject}
+                            direction={effDirection}
+                            knowledgeName={
+                              knowledgeOptions.find((item) => item.id === record.knowledgeIds[0])
+                                ?.name ?? ''
+                            }
+                            chapterTitle={
+                              knowledgeOptions.find((item) => item.id === record.knowledgeIds[0])
+                                ?.chapterTitle
+                            }
+                            errorType={normalizeErrorType(record.errorType)}
+                          />
+                        </div>
+                      )}
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {(['pending', 'reviewing', 'mastered'] as MistakeReviewStatus[]).map(
                           (status) => (
@@ -981,6 +1131,148 @@ export function Mistakes() {
             </div>
           )}
 
+          {/* V1.2.4：本学科高频 B 站网课快搜 */}
+          <section className="card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-2 font-semibold text-text">
+                <Video size={16} className="text-accent" /> 本学科高频 B 站网课快搜
+              </h3>
+              <span className="chip bg-success-soft text-success">免费直达 B 站 · 0 AI 额度</span>
+            </div>
+            <p className="text-xs leading-relaxed text-text-muted">
+              在 B 站找到想看的网课后，复制链接贴到下方即可边看边记笔记、一键提炼公式卡并出 3
+              题。
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {bilibiliPlaylists.map((item) => (
+                <a
+                  key={item.id}
+                  href={item.searchUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="group rounded-md border border-border bg-white px-3 py-2 transition-colors hover:bg-surface-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-sm font-medium text-text">{item.title}</span>
+                    <ExternalLink
+                      size={13}
+                      className="mt-0.5 shrink-0 text-text-subtle group-hover:text-accent"
+                    />
+                  </div>
+                  <p className="mt-0.5 text-xs text-text-muted">{item.audience}</p>
+                  <p className="mt-0.5 text-[11px] text-text-subtle">B 站站内直达检索 · 免死链</p>
+                </a>
+              ))}
+            </div>
+          </section>
+
+          {/* V1.2.4：导入 B 站学习视频（边看边记） */}
+          <section className="card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="inline-flex items-center gap-2 font-semibold text-text">
+                <Video size={16} className="text-accent" /> 导入 B 站学习视频（边看边记）
+              </h3>
+              <span className="chip bg-surface-2 text-text-muted">官方外链播放器</span>
+            </div>
+            <p className="text-xs leading-relaxed text-text-muted">
+              支持粘贴 B 站完整链接、App 分享文案或纯 BV 号（可带 ?p=2&amp;t=125 分集与时间点）。
+              本应用只嵌入官方播放器，不下载、不抓取任何视频流与字幕。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                className="input min-w-0 flex-1"
+                placeholder="粘贴 https://www.bilibili.com/video/BV... 或纯 BV 号"
+                value={bilibiliInput}
+                onChange={(event) => {
+                  setBilibiliInput(event.target.value)
+                  setBilibiliError(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') handleLoadBilibiliVideo()
+                }}
+              />
+              <button
+                type="button"
+                className="btn-secondary text-xs"
+                onClick={handleLoadBilibiliVideo}
+              >
+                <Video size={13} /> 加载视频
+              </button>
+            </div>
+
+            {bilibiliError && (
+              <div className="flex items-start gap-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                <span>{bilibiliError}</span>
+              </div>
+            )}
+
+            {bilibiliNotice && (
+              <div role="status" className="rounded-md border border-success/30 bg-success-soft px-3 py-2 text-xs text-success">
+                {bilibiliNotice}
+              </div>
+            )}
+
+            {bilibiliVideo && (
+              <div className="space-y-2">
+                <div className="relative aspect-video w-full overflow-hidden rounded-md border border-border bg-black">
+                  <iframe
+                    key={bilibiliVideo.embedUrl}
+                    src={bilibiliVideo.embedUrl}
+                    title={`B 站网课 ${bilibiliVideo.bvid} 第 ${bilibiliVideo.page} 集`}
+                    className="absolute inset-0 h-full w-full"
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    allowFullScreen
+                    allow="autoplay; fullscreen; picture-in-picture"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="chip bg-surface-2 text-text-muted">
+                    BV 号：{bilibiliVideo.bvid} · 第 {bilibiliVideo.page} 集
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+                    disabled={bilibiliVideo.page <= 1}
+                    onClick={() => changeBilibiliPage(-1)}
+                  >
+                    <ChevronLeft size={13} /> 上一集
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary px-2.5 py-1 text-xs"
+                    onClick={() => changeBilibiliPage(1)}
+                  >
+                    下一集 <ChevronRight size={13} />
+                  </button>
+                  <a
+                    href={bilibiliVideo.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    <ExternalLink size={13} /> 在浏览器打开原视频 ↗
+                  </a>
+                  <button
+                    type="button"
+                    className="btn-ghost px-2.5 py-1 text-xs text-text-muted"
+                    onClick={() => {
+                      setBilibiliVideo(null)
+                      setBilibiliNotice('已移除关联视频，可继续纯文本提炼课堂总结。')
+                    }}
+                  >
+                    <X size={13} /> 移除关联视频
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed text-text-subtle">
+                  个别 UP 主会关闭外链嵌入，若播放器提示无法播放，请点“在浏览器打开原视频”直达 B
+                  站原页。
+                </p>
+              </div>
+            )}
+          </section>
+
           {/* 课堂文本导入 */}
           <section className="card space-y-4">
             <div>
@@ -999,6 +1291,42 @@ export function Mistakes() {
                 setLectureSource('粘贴网课笔记')
               }}
             />
+
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-2/40 px-3 py-2">
+              <span className="inline-flex items-center gap-1 text-xs text-text-muted">
+                <Clock size={12} /> 时间点笔记
+              </span>
+              <input
+                className="input h-8 w-24 px-2 py-1 text-xs"
+                placeholder="05:20"
+                aria-label="时间点，例如 05:20"
+                value={timeInput}
+                onChange={(event) => {
+                  setTimeInput(event.target.value)
+                  setTimeError(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') handleTimestamp(false)
+                }}
+              />
+              <button
+                type="button"
+                className="btn-secondary px-2.5 py-1 text-xs"
+                onClick={() => handleTimestamp(false)}
+              >
+                插入时间点
+              </button>
+              <button
+                type="button"
+                className="btn-secondary px-2.5 py-1 text-xs disabled:opacity-40"
+                disabled={!bilibiliVideo}
+                title={bilibiliVideo ? '让上方播放器从该时间点开始播放' : '请先导入 B 站学习视频'}
+                onClick={() => handleTimestamp(true)}
+              >
+                从此处播放
+              </button>
+              {timeError && <span className="text-xs text-danger">{timeError}</span>}
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1256,6 +1584,11 @@ export function Mistakes() {
                               ? '公共免费真 AI 提炼'
                               : '智能演示总结'}
                         </span>
+                        {note.bilibiliVideo && (
+                          <span className="chip bg-info-soft text-info">
+                            <Video size={11} /> B站 · {note.bilibiliVideo.bvid} P{note.bilibiliVideo.page}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-xs text-text-subtle">
                         {new Date(note.createdAt).toLocaleString('zh-CN')} · {note.source}

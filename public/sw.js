@@ -5,8 +5,8 @@
  * - 页面导航：Network-First，断网时回退缓存 index.html
  * - 跨域请求（DeepSeek / 阿里云百炼 / Supabase 等）与同源 /api/ 代理一律直连网络，绝不缓存
  */
-const SHELL_CACHE = 'studyflow-shell-v3'
-const RUNTIME_CACHE = 'studyflow-runtime-v2'
+const SHELL_CACHE = 'studyflow-shell-v4'
+const RUNTIME_CACHE = 'studyflow-runtime-v3'
 
 const SHELL_ASSETS = [
   './',

@@ -7,6 +7,7 @@
  */
 import { getMediaImage, saveMediaImage } from '@/lib/mediaDb'
 import { compressDataUrlThumbnail } from '@/lib/imageUtils'
+import { sanitizeBilibiliVideoRef } from '@/lib/bilibili'
 import { recomputeKnowledgeNodes } from '@/lib/mastery'
 import { GRADE_LABELS } from '@/types/study'
 import type {
@@ -165,6 +166,8 @@ export function validateSnapshot(raw: unknown): StudyArchiveSnapshot {
 
   const studyRaw = isRecord(raw.studyData) ? raw.studyData : {}
   const mistakesRaw = Array.isArray(studyRaw.mistakes) ? studyRaw.mistakes : []
+  // 课堂总结随快照完整保留 B 站视频引用（旧快照无该字段时自然缺失，完全向后兼容）
+  const lectureNotesRaw = Array.isArray(studyRaw.lectureNotes) ? studyRaw.lectureNotes : []
 
   const thumbnailsRaw = isRecord(raw.thumbnails) ? raw.thumbnails : {}
   const thumbnails: Record<string, string> = {}
@@ -221,9 +224,13 @@ export function validateSnapshot(raw: unknown): StudyArchiveSnapshot {
       mistakes: mistakesRaw.filter(
         (item): item is MistakeRecord => isRecord(item) && typeof item.id === 'string',
       ),
-      lectureNotes: Array.isArray(studyRaw.lectureNotes)
-        ? (studyRaw.lectureNotes as AccountStudyData['lectureNotes'])
-        : [],
+      lectureNotes: lectureNotesRaw.filter(isRecord).map((note) => {
+        const video = sanitizeBilibiliVideoRef(note.bilibiliVideo)
+        const normalized = { ...note } as unknown as AccountStudyData['lectureNotes'][number]
+        if (video) normalized.bilibiliVideo = video
+        else delete normalized.bilibiliVideo
+        return normalized
+      }),
       attempts: Array.isArray(studyRaw.attempts)
         ? (studyRaw.attempts as AccountStudyData['attempts'])
         : [],

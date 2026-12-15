@@ -705,3 +705,42 @@
 - 全仓 75 个文本文件 0 直角引号（含本文件与 `docs/collab/TRAE_REPORT.md`）、0 硬编码 API Key。
 - `.env.local` 与 `release/` 均未被 Git 跟踪；API Key 仍仅在本机加密保存，云同步与离线导出前强制剥离。
 - 未引入 `pdfjs-dist`、未做全局深色模式、未新增计划外功能。
+
+---
+
+## 九、V1.2.4 B 站网课合法联动开发记录（2026-12-15）
+
+### 9.1 阶段目标
+
+按 `docs/collab/NEXT_TASK.md`（提交 `8e86895`）完成模块 A/B/C/D：纯前端 B 站链接解析与精准推荐、课堂总结页边看边记、全闭环推荐组件挂载、PWA 缓存升级与 Windows 安装包重打。
+
+### 9.2 关键实现与问题处理
+
+- B 站链接解析全部为纯函数，兼容完整链接 / 移动端链接 / App 分享文案 / 纯 BV 号与 `?p=&t=`，`b23.tv` 短链只给中文引导，不尝试任何短链还原请求。
+- 推荐永不依赖 AI 生成 BV 号：优先命中本账号已保存的 `LectureNote.bilibiliVideo`，其次生成确定性站内检索链接，天然免死链、0 AI 额度。
+- 深链 `/mistakes?tab=lecture&bvid=...&p=...&t=...&chapter=...` 改为由路由层按 `location.search` 重新挂载页面并作为初始状态，避免在 effect 中同步 setState 造成级联渲染（oxlint 0 warning 的关键修复）。
+- 课堂总结保存时自动携带 `bilibiliVideo`，历史条目显示 `B站 · BV... Pn` 徽章，点击即恢复播放器；只有视频没有文本时提示先补字幕或手记要点。
+- 快照恢复新增 `sanitizeBilibiliVideoRef` 校验，旧档案缺少 `bilibiliVideo` 时自动省略，不影响导入与云同步。
+
+### 9.3 自检结果
+
+- `tsc -b` 0 error；`oxlint` 0 warning / 0 error（58 文件）；`vite build` 无 >500 kB chunk 告警（最大 428.78 kB）。
+- 临时校验脚本 36 项断言全部通过（解析 7 项、时间戳 9 项、搜索编码 1 项、学科快搜 5 项、6 大错因 6 项、学科关键词 5 项、自存视频优先 3 项），跑完即删未入库。
+
+### 9.4 桌面安装包记录
+
+- 安装包：`release/StudyFlow-AI-Setup-1.0.0.exe`，128,124,621 字节，SHA256 `12525DD487E8DABFB1DE8B1972B8E40F34E35B1CB3A51984F6A24C0020722DC3`。
+- 免安装目录：`release/win-unpacked/StudyFlow AI.exe`，250,873,856 字节。
+- 打包时仅通过命令行环境变量注入 `VITE_PROXY_BASE_URL=https://studyflow-ai-9k4.pages.dev`、`VITE_SUPABASE_URL=https://eizudisyqsybylberrih.supabase.co`、`VITE_SUPABASE_ANON_KEY=sb_publishable_kSVcBLiZbxBlwGpjXRC65A_bjBiIQwf`，并设置 `ELECTRON_NO_ASAR=1`。
+- `app.asar` 已核验包含 `导入 B 站学习视频`、`看对应 B 站讲解`、`studyflow-shell-v4`、`在浏览器打开原视频`、`插入时间点` 等新功能文案；桌面端启动后经 DevTools 读取渲染文本，非白屏。
+
+### 9.5 依赖与授权
+
+- 本轮未新增任何第三方 npm 包，依赖清单与开源协议沿用前文第四部分。
+- 未新增外部素材；B 站仅作为官方外链播放器与站内搜索的跳转目标，未下载、缓存或转存任何音视频与字幕内容。
+
+### 9.6 合规声明
+
+- 全仓文本文件 0 直角引号（含本文件、`docs/collab/TRAE_REPORT.md` 与 `README.md`），0 硬编码私有 API Key。
+- `.env.local` 与 `release/` 均未被 Git 跟踪；API Key 仍仅在本机加密保存，云同步与离线导出前强制剥离。
+- 未爬取 B 站流 / 字幕接口、未编造 BV 号、未引入 `pdfjs-dist`、未做全局深色模式。

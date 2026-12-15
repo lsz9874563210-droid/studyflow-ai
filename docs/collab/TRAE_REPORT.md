@@ -791,3 +791,80 @@ Vercel 注册流程对国内手机号短信验证存在拦截，线上版改由 
 
 
 
+
+---
+
+## 十七、V1.2.4 B 站网课合法联动（边看边记）+ 全闭环精准推荐（2026-12-15）
+
+> 基线提交：`3044a78`（V1.2.3 双端对齐已验收）
+> 任务单：`docs/collab/NEXT_TASK.md`（提交 `8e86895`）
+> 范围红线：只实现模块 A/B/C/D，未改动掌握度算法、代理逻辑与云端同步算法；未爬取 B 站音视频流 / 字幕接口，未编造 BV 号，未新增视频下载或解析依赖。
+
+### 17.1 模块 A：纯前端链接解析与精准推荐引擎
+
+- `src/types/study.ts`：新增 `BilibiliVideoRef`（`bvid / page / startSeconds / url / embedUrl / title`），并给 `LectureNote` 增加可选 `bilibiliVideo`。
+- `src/lib/bilibili.ts`（新增，零外部依赖）：
+  - `parseBilibiliInput` 兼容完整网页链接、移动端链接、App 分享文案（`\u3010...\u3011` 内标题提取并清洗引号）与纯 BV 号，支持 `?p=2&t=125`；
+  - `b23.tv` 短链返回明确中文引导，非法输入只给温和提示，不抛异常；
+  - `buildBilibiliSearchUrl` 生成 `search.bilibili.com/all?keyword=...&order=totalrank` 站内直达；
+  - `parseTimestampText` / `formatTimestamp` 支持 `05:20`、`1:02:15`、`125` 双向转换；
+  - `sanitizeBilibiliVideoRef` 供快照恢复时校验，拒绝脏链接进入播放器。
+- `src/data/bilibiliCourses.ts`（新增）：三大学科与英语 CET-4 / CET-6 / IELTS 各 4 条口碑快搜卡片；`recommendBilibiliForKnowledge` 先命中已存 `LectureNote.bilibiliVideo`（同章节 / 标题或大纲含知识点），再生成 2 条精准检索（基础精讲 + 6 大错因对症后缀）。
+- `src/lib/snapshot.ts`：`lectureNotes` 随快照完整保留 `bilibiliVideo`，旧快照缺失该字段时自动省略，完全向后兼容；API Key 剥离逻辑未改动。
+
+### 17.2 模块 B：课堂总结页边看边记
+
+- `src/pages/Mistakes.tsx` 课堂总结 Tab 顶部新增“本学科高频 B 站网课快搜”；
+- 新增“导入 B 站学习视频（边看边记）”卡片：官方 16:9 `iframe` 播放器（`referrerPolicy=no-referrer`、`allowFullScreen`、`loading=lazy`）、BV 号与分 P 切换、`在浏览器打开原视频 ↗` 兜底、移除关联视频；
+- 时间点笔记工具栏：插入 `[mm:ss]` 标记，或让播放器从该秒定位重播；
+- 提炼课堂总结时自动写入 `bilibiliVideo`，未手填标题时回退分享标题；只有视频没有文本时给出温和提示；历史条目显示 `B站 · BV... Pn` 徽章，点击可恢复播放器并继续一键出 3 题；
+- 支持 `/mistakes?tab=lecture&bvid=...&p=...&t=...&chapter=...&subject=...&direction=...` 深链直达，`src/App.tsx` 以 `location.search` 为 key 重新初始化页面。
+
+### 17.3 模块 C：全闭环 B 站推荐组件
+
+- 新增 `src/components/BilibiliRecommend.tsx`：紧凑 / 完整两种形态，明确标注“免费直达 B 站学习 · 不消耗 AI 额度”，已存视频走站内回看，其余为官方站内检索外链；
+- 挂载点：`KnowledgeMap.tsx` 详情抽屉底部（含“导入 B 站视频边看边记”跳转）、`DailyPlan.tsx` 推进新课 / 复盘薄弱点任务卡的“看 B 站网课 ↗”、`Mistakes.tsx` 错题卡与 `QuizMe.tsx` 答错解析区的“看对应 B 站讲解”。
+
+### 17.4 模块 D：PWA 缓存与桌面端重封包
+
+- `public/sw.js`：`SHELL_CACHE` → `studyflow-shell-v4`，`RUNTIME_CACHE` → `studyflow-runtime-v3`；跨域（含 `bilibili.com` / `player.bilibili.com`）继续 Network-Only 不进缓存。
+- `electron/main.cjs` 复核：`setWindowOpenHandler` 已将任意 http(s) 外链交给系统默认浏览器，覆盖 `www.bilibili.com` 与 `search.bilibili.com`，`contextIsolation + sandbox + 关闭 nodeIntegration` 未放宽。
+- 仅通过命令行环境变量注入 `VITE_PROXY_BASE_URL`、`VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`，未写入源码、未提交 `.env.local`；使用仓库 Electron 运行时并加 `ELECTRON_NO_ASAR=1` 重新构建与打包。
+- 产物：`release/StudyFlow-AI-Setup-1.0.0.exe`，128,124,621 字节，SHA256 `12525DD487E8DABFB1DE8B1972B8E40F34E35B1CB3A51984F6A24C0020722DC3`；免安装 `release/win-unpacked/StudyFlow AI.exe`，250,873,856 字节。
+- `app.asar` 核验（扫描 6086 个文件）：`导入 B 站学习视频`、`看对应 B 站讲解`、`本学科高频 B 站网课快搜`、`在浏览器打开原视频`、`插入时间点`、`studyflow-shell-v4`、`studyflow-ai-9k4.pages.dev`、`eizudisyqsybylberrih.supabase.co` 全部命中。
+- 桌面端冒烟：启动免安装版，通过 DevTools 协议读取渲染文本，确认左侧导航、顶栏“通行码已解锁 · 无限次使用”、学习概况与学科卡片正常渲染，非白屏。
+
+### 17.5 自检结果
+
+- `tsc -b`：0 error。
+- `oxlint`：Found 0 warnings and 0 errors（58 文件，116 规则）。
+- `vite build`：成功，无 >500 kB chunk 告警（最大 `index` 428.78 kB / gzip 126.68 kB；`vendor-katex` 259.03 kB、`vendor-react` 247.46 kB、`vendor-supabase` 212.94 kB）。
+- 临时校验脚本 36 项断言全部通过（跑完即删，未入库）：
+  | 断言组 | 结果 |
+  | --- | --- |
+  | `parseBilibiliInput`：标准链接 + p/t、移动端链接、分享文案提标题、纯 BV、b23.tv 短链引导、非法输入、空输入 | 7/7 通过 |
+  | 时间戳：`05:20=320`、`1:02:15=3735`、`125=125`、`5:70` 判非法、非法文本 / 空串、`format(0/320/3735)` | 9/9 通过 |
+  | 搜索链接编码与 `order=totalrank` | 1/1 通过 |
+  | 三大学科 + 英语三方向快搜卡片各 4 条且全部为站内检索 | 5/5 通过 |
+  | 6 大错因对症后缀与检索链接编码 | 6/6 通过 |
+  | 三大学科 + 英语三方向基础检索关键词 | 5/5 通过 |
+  | 已存 `bilibiliVideo` 优先排序、同章节匹配后仍保留 2 条检索、跨学科不误用自存视频 | 3/3 通过 |
+
+- 网页端实测（Chrome 自动化，清理旧 Service Worker 缓存后）：`/mistakes?tab=lecture` 正常渲染“本学科高频 B 站网课快搜”与“导入 B 站学习视频（边看边记）”；粘贴 `BV1xx411c7mD` 点击加载后出现官方播放器与“在浏览器打开原视频 ↗”兜底按钮。
+
+### 17.6 合规红线核对
+
+- 未爬取 B 站音视频流 / 字幕接口，未绕过登录态与防盗链，未新增视频下载或解析依赖，未让 AI 生成任何 BV 号。
+- 全仓文本文件 0 直角引号（含 `PROJECT_NOTES.md`、本文档与 `README.md`），0 硬编码私有 API Key（`sk-` 长串 0 匹配）。
+- 未引入 `pdfjs-dist`、未做全局深色模式、未新增计划外功能；`release/` 与 `.env.local` 均未被 Git 跟踪。
+- 本轮未新增任何第三方 npm 依赖。
+
+### 17.7 变更文件清单
+
+| 类型 | 文件 |
+| --- | --- |
+| 新增 | `src/lib/bilibili.ts`、`src/data/bilibiliCourses.ts`、`src/components/BilibiliRecommend.tsx` |
+| 数据结构 / 快照 | `src/types/study.ts`、`src/lib/snapshot.ts` |
+| 页面 / 组件 | `src/pages/Mistakes.tsx`、`src/pages/DailyPlan.tsx`、`src/pages/QuizMe.tsx`、`src/components/KnowledgeMap.tsx`、`src/App.tsx` |
+| PWA | `public/sw.js` |
+| 文档 | `docs/collab/TRAE_REPORT.md`、`PROJECT_NOTES.md`、`README.md` |

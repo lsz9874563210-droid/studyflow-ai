@@ -1,29 +1,21 @@
-# V1.2.2 + V1.2.3 线上热修与双端同步封包审查记录（REVIEW_NOTES）
+# V1.2.4 B 站网课合法联动与全闭环推荐只读审查记录（REVIEW_NOTES）
 
-- 审查时间：2026-12-13
-- 审查对象：`ea44531`（V1.2.2 全学科 AI 容错与通行码无限次展示）→ `de4c177`（清理报告 8 处直角引号）→ **`3044a78`（V1.2.3 通行码全链路根治、PWA 缓存刷新与 PC 桌面端全量对齐重封包）**
-- 总体结论：**验收完全通过（零缺陷、全仓 0 直角引号、0 硬编码 Key，线上网页版与 PC 桌面版已 100% 同步对齐）**。
+- 审查时间：2026-12-15
+- 审查对象：`641d948`（`feat(v1.2.4): bilibili video embed notes and closed-loop course recommendations`）
+- 总体结论：**V1.2.4 验收完全通过（零缺陷、全线合规、网页端与 PC 桌面端均已实测同步生效）**。
 
 ---
 
-## 一、核心核验清单
+## 一、核验通过项
 
-1. **服务端代理通行码加固（`functions/api/ai-proxy.ts` & `api/ai-proxy.ts`）**：
-   - `isPasscodeValid` 已改为忽略大小写与首尾空白匹配；
-   - `GET ?action=status` 已新增非敏感自诊断字段 `passcodeConfigured` 与 `passcodeExpectedLength`（线上实测已生效，返回 `passcodeConfigured: true, passcodeExpectedLength: 8`）；
-   - `deepseek.maxTokens` 已提升至 `4096`，`bypass === true` 全程跳过 `bump` 且恒定返回满额与 `X-AI-Bypass: true`。
-2. **前端状态机根因清零（`src/lib/publicQuota.ts` & `src/services/aiClient.ts`）**：
-   - `refreshPublicQuota(force = false)` 引入递增 `requestSeq` + `cache: 'no-store'`，彻底消除并发 `inflight` 竞态覆盖新通行码；
-   - `setDemoPasscode` 同步重置 `passcodeUnlocked` 并注册跨标签页 `storage` 监听；
-   - 新增 `parseHeaderInt` 根治缺失响应头 `Number(null) === 0` 误刷零；
-   - `resolvePublicChannel`、`useAiRunSource`、`aiClient.ts` 三处余量归零拦截均已对解锁态直放。
-3. **设置页透明真校验（`src/pages/Settings.tsx`）**：
-   - `savePasscode` 已改为 `async` 并 `await refreshPublicQuota(true)`，按真实结果分绿/红/灰三色提示（失败明确报“你输入了 X 位，服务端配置为 Y 位”），彻底消除假绿勾；
-   - 通行码输入框新增明文/密文小眼睛与回车保存；设置页“文本推理 / 视觉识图”两张小卡与说明文字在解锁态均切为“通行码已解锁 · 无限次使用（不消耗公共额度）”。
-4. **网页端与 PC 桌面端 100% 同步封包**：
-   - `public/sw.js` 缓存版本升至 `studyflow-shell-v3` / `studyflow-runtime-v2`；
-   - PC 桌面端已通过构建时环境变量同步注入线上代理地址与官方 Supabase 公开配置，重打最新 Windows 安装包 `release/StudyFlow-AI-Setup-1.0.0.exe`（128,119,738 字节，SHA256 `43F8B483...2362BCA`）与免安装版 `release/win-unpacked/StudyFlow AI.exe`，`app.asar` 核验全部特征命中，实机启动非白屏；
-   - 本机已同步删除 `Downloads` 中的旧版应用目录与旧安装包（保留 `.studyflow.json` 备份），桌面与开始菜单快捷方式均已绑定最新 V1.2.3 `StudyFlow AI.exe`。
-5. **工程质量与安全红线**：
-   - `tsc -b` 0 error、`oxlint` 0 error & 0 warning（55 文件）、`vite build` 无 >500 kB 告警（最大 409.08 kB）；
-   - 16 项 V1.2.3 专项断言 + 98 项 V1.2.2 全学科断言全通过；全仓严格 0 直角引号、0 硬编码私有 Key、`release/` 与 `.env.local` 未入库。
+1. **合规与防死链红线全部零违规**：
+   - 全仓扫描确认零 B 站流媒体/字幕爬取 `fetch`（`BILI_SCRAPE_FETCH=NONE`）；
+   - `src/data/bilibiliCourses.ts` 中零硬编码虚假/易死链 BV 号（`HARDCODED_BV_IN_COURSES=NONE`）；
+   - 仅使用官方标准外链播放器嵌入（`player.bilibili.com`）+ 站内搜索直达（`search.bilibili.com/all?keyword=...&order=totalrank`）+ 学生自存真实 `LectureNote.bilibiliVideo` 优先推荐；
+   - 全仓严格 **0 直角引号**、**0 硬编码私有 API Key**、无 `pdfjs-dist`、无全局深色模式、未新增任何第三方 npm 依赖。
+2. **四大模块完整落地**：
+   - **模块 A**：`src/lib/bilibili.ts`（链接/分享文案/纯 BV/分 P/时间戳解析 + `b23.tv` 友好提示 + `sanitizeBilibiliVideoRef` 快照防脏链清洗）与 `src/data/bilibiliCourses.ts`（三大学科 + 英语三方向快搜卡 + 6 大错因对症推荐，0 AI 额度）；
+   - **模块 B**：`src/pages/Mistakes.tsx` 课堂总结 Tab 顶部高频名师快搜 + 官方 16:9 播放器（`referrerPolicy=no-referrer`、分 P 切换、插入/定位时间点笔记、“在浏览器打开原视频 ↗”兜底）+ 历史总结回看视频并一键出 3 题 + 深链 `/mistakes?tab=lecture&bvid=...`；
+   - **模块 C**：`src/components/BilibiliRecommend.tsx` 清晰标明“免费直达 · 不消耗 AI 额度”，完整挂载于 `KnowledgeMap.tsx` 详情抽屉、`DailyPlan.tsx` 课表任务卡、`Mistakes.tsx` 错题卡与 `QuizMe.tsx` 答错解析区 4 处闭环；
+   - **模块 D**：`public/sw.js` 升至 `studyflow-shell-v4` / `studyflow-runtime-v3`（线上已实测生效）；PC 桌面包同步注入 3 个公开变量重打，SHA256 `12525DD487E8DABFB1DE8B1972B8E40F34E35B1CB3A51984F6A24C0020722DC3`，`app.asar` 全特征命中、DevTools 实测非白屏，且已同步更新至本机下载目录与桌面/开始菜单快捷方式。
+3. **工程质量**：`tsc -b` 0 error、`oxlint` 0 error & 0 warning（58 文件）、`vite build` 无 >500 kB 告警（最大 428.78 kB）、36 项纯函数断言全过。
